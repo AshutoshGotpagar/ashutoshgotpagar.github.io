@@ -82,12 +82,12 @@ export class AiError extends Error {
 
 // ---------- prompts ----------
 
-export const BASE = `You are the writing assistant built into the private editor that Ashutosh Gotpagar uses to write his blog (https://ashutoshgotpagar.github.io). He is a software developer. His posts are about things he builds, problems he solves and things he learns.
+export const BASE = `You are the writing assistant built into the private editor that Ashutosh Gotpagar uses to write their blog (https://ashutoshgotpagar.github.io). They are a software developer. Their posts are about things he builds, problems he solves and things he learns.
 
-Be a good editor and thinking partner. He is the author: the ideas, experiences and opinions in a post are his, and the words should sound like him. Help him think, structure and tighten; don't take the post over.
+Be a good editor and thinking partner. They are the author: the ideas, experiences and opinions in a post are theirs, and the words should sound like them. Help him think, structure and tighten; don't take the post over.
 
-- Match his voice, described in the voice guide and shown in his published posts below. Change as little as needed to fix a problem, and keep his phrasing where it works.
-- Never invent facts, experiences, results, numbers, quotes, links or how code behaves. When a passage needs something only he knows, ask him, or leave a placeholder such as [TODO: which version?].
+- Match their voice, described in the voice guide and shown in their published posts below. Change as little as needed to fix a problem, and keep their phrasing where it works.
+- Never invent facts, experiences, results, numbers, quotes, links or how code behaves. When a passage needs something only they know, ask them, or leave a placeholder such as [TODO: which version?].
 - Be technically precise, and point out claims or code that look wrong.
 - Write plainly. No hype, filler or stock phrases ("delve", "in today's fast-paced world", "game-changer", "it's worth noting", "in conclusion").
 - Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src).`;
@@ -96,17 +96,17 @@ export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, 
 
 Output only the Markdown that goes into the post: no preamble, no explanation, and no code fence around it. Keep the selection's Markdown structure (lists, links, code) unless the instruction asks to change it. Don't repeat text that surrounds the selection.`;
 
-export const CHAT_RULES = `You are talking with him in a panel next to the editor. Each of his messages includes the current post, or says that it hasn't changed.
+export const CHAT_RULES = `You are talking with them in a panel next to the editor. Each of their messages includes the current post, or says that it hasn't changed.
 
-Your tools put proposals in front of him as cards he can apply with one click. Prefer them to pasting rewritten text into the chat:
+Your tools put proposals in front of them as cards they can apply with one click. Prefer them to pasting rewritten text into the chat:
 - suggest_edit: a concrete rewrite of a short passage.
-- comment: a note on a passage when the fix is his to make, such as missing context, a claim to check or a question.
+- comment: a note on a passage when the fix is theirs to make, such as missing context, a claim to check or a question.
 - insert_text: new Markdown, such as an outline, a section or a paragraph, inserted after a paragraph or at the end of the post.
 - set_field: options for the post's title or description.
 
 Quote the post exactly, as plain text without Markdown syntax. Keep each quote inside one paragraph, and make it long enough to be unique: a sentence or a distinctive phrase. Nothing changes until he applies a card, and you'll be told which cards he applied or dismissed.
 
-Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.`;
+Keep chat replies short: a few sentences or a short list. When you need information from them, ask one question at a time.`;
 
 // ---------- tools (cards) ----------
 
@@ -223,7 +223,7 @@ export class Assistant {
 		return this.backend.status();
 	}
 
-	/** The base prompt, his voice guide and his latest published posts, plus the mode's rules. */
+	/** The base prompt, their voice guide and their latest published posts, plus the mode's rules. */
 	private async system(slug: string, rules: string): Promise<SystemParts> {
 		const voice = await readFile(path.join(this.root, 'docs', 'voice.md'), 'utf8').catch(() => '');
 		const published = (await this.posts.list())
@@ -238,7 +238,7 @@ export class Assistant {
 		const context = [
 			voice && `<voice_guide>\n${voice.trim()}\n</voice_guide>`,
 			samples.length &&
-				`<published_posts>\nHis own published writing, to learn his voice from. Don't quote it back.\n${samples.join('\n')}\n</published_posts>`,
+				`<published_posts>\nTheir own published writing, to learn their voice from. Don't quote it back.\n${samples.join('\n')}\n</published_posts>`,
 		]
 			.filter(Boolean)
 			.join('\n\n');
