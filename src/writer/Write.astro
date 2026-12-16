@@ -90,6 +90,7 @@ import { Font } from 'astro:assets';
 				<span class="pane-title claude-only"><span class="spark" aria-hidden="true">✦</span> Claude</span>
 				<span id="claude-cost" class="hint claude-only"></span>
 				<span class="spacer"></span>
+				<button id="claude-compact" class="claude-only small quiet" title="Summarize the conversation so far, so each new message re-reads less" hidden>Compact</button>
 				<button id="claude-new" class="claude-only small quiet" title="Delete this conversation and start again">New chat</button>
 				<button id="pane-close" class="icon" title="Hide the panel">
 					<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
@@ -917,6 +918,46 @@ import { Font } from 'astro:assets';
 			}
 			.msg.note::before {
 				content: '· ';
+			}
+			/* Like Claude: a divider where the conversation was compacted, with the summary behind it */
+			.compacted {
+				margin: 0.4em 0;
+				color: var(--muted);
+				font-size: 0.88em;
+			}
+			.compacted > summary {
+				display: flex;
+				align-items: center;
+				gap: 0.7em;
+				cursor: pointer;
+				list-style: none;
+			}
+			.compacted > summary::-webkit-details-marker {
+				display: none;
+			}
+			.compacted > summary::before,
+			.compacted > summary::after {
+				content: '';
+				flex: 1;
+				border-top: 1px dashed var(--line-strong);
+			}
+			.compacted > summary:hover {
+				color: var(--text);
+			}
+			.compacted[open] > summary {
+				margin-bottom: 0.6em;
+			}
+			.compacted .compact-summary {
+				padding: 0.7em 0.9em;
+				border-radius: 8px;
+				background: var(--surface-2);
+				color: var(--text);
+				font-size: 0.95em;
+				max-height: 40vh;
+				overflow: auto;
+			}
+			.compacted .compact-summary > :first-child {
+				margin-top: 0;
 			}
 			.claude.busy .msg.thinking::after {
 				content: '';

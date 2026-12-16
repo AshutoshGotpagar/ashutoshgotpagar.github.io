@@ -25,7 +25,11 @@ export interface Host {
 
 type CardStatus = 'open' | 'applied' | 'dismissed';
 type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus };
-type Item = { kind: 'user' | 'assistant' | 'note'; text: string } | Card;
+type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
+type Item = { kind: 'user' | 'assistant' | 'note'; text: string } | Card | Compacted;
+
+/** 41k, 950, 1.2M: token counts as people read them. */
+const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -101,10 +105,12 @@ export function createAssistant(host: Host) {
 	const sendBtn = $<HTMLButtonElement>('claude-send');
 	const stopBtn = $<HTMLButtonElement>('claude-stop');
 	const costEl = $('claude-cost');
+	const compactBtn = $<HTMLButtonElement>('claude-compact');
 	const selChip = $('claude-selection');
 	const setupMsg = $('claude-setup-msg');
 	let billing: 'plan' | 'api' = 'plan';
 	let total = 0;
+	let context = 0;
 
 	let items: Item[] = [];
 	let loadedFor: string | null = null;
@@ -128,7 +134,7 @@ export function createAssistant(host: Host) {
 			ready = !!body.ready;
 			billing = body.billing ?? billing;
 			if (!ready) showSetup(body.message ?? 'Claude is not available.');
-			setCost(total);
+			setUsage(total, context);
 		} catch {
 			ready = false;
 			showSetup("Couldn't reach the dev server.");
@@ -227,21 +233,25 @@ export function createAssistant(host: Host) {
 			const body = await res.json();
 			if (host.slug() !== slug) return;
 			items = body.display ?? [];
-			setCost(body.cost ?? 0);
+			setUsage(body.cost ?? 0, body.context ?? 0);
 			renderAll();
 		} catch (err) {
 			host.toast((err as Error).message, true);
 		}
 	}
 
-	function setCost(value: number) {
-		total = value;
-		costEl.textContent =
-			billing === 'plan'
-				? 'Uses your Claude plan'
-				: total > 0
-					? `This chat ≈ $${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}`
-					: '';
+	/** The header shows how much each new message re-reads (and, on the API, what the chat has cost). */
+	function setUsage(cost: number, ctx: number) {
+		total = cost;
+		context = ctx;
+		const parts: string[] = [];
+		if (context > 0) parts.push(`Context ${tokens(context)}`);
+		if (billing === 'api' && total > 0) parts.push(`≈ $${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}`);
+		costEl.textContent = parts.join(' · ') || (billing === 'plan' ? 'Uses your Claude plan' : '');
+		costEl.title = context
+			? `Each new message re-reads about ${tokens(context)} tokens of this conversation${billing === 'plan' ? ', counted against your Claude plan' : ''}. Long chats are compacted automatically; Compact does it now.`
+			: '';
+		compactBtn.hidden = !items.some((it) => it.kind === 'user');
 	}
 
 	function renderAll() {
@@ -256,10 +266,33 @@ export function createAssistant(host: Host) {
 
 	function renderItem(it: Item): HTMLElement {
 		if (it.kind === 'card') return renderCard(it);
+		if (it.kind === 'compacted') return renderCompacted(it);
 		const el = document.createElement('div');
 		el.className = `msg ${it.kind}`;
 		if (it.kind === 'assistant') el.innerHTML = render(it.text);
 		else el.textContent = it.text;
+		return el;
+	}
+
+	/** A divider where the conversation was compacted; the summary opens below it. */
+	function renderCompacted(it: Compacted): HTMLElement {
+		const el = document.createElement('details');
+		el.className = 'compacted';
+		const label = document.createElement('summary');
+		label.textContent = `${it.trigger === 'auto' ? 'Conversation compacted' : 'Compacted'} · ${tokens(it.before)} → ${tokens(it.after)} tokens`;
+		label.title = 'Claude carries on from a summary of everything above. Click to read it.';
+		const body = document.createElement('div');
+		body.className = 'compact-summary';
+		body.innerHTML = render(it.summary);
+		el.append(label, body);
+		return el;
+	}
+
+	/** A status line while Claude summarizes the conversation. */
+	function compactingLine() {
+		const el = document.createElement('div');
+		el.className = 'msg thinking';
+		el.textContent = 'Compacting the conversation…';
 		return el;
 	}
 
@@ -490,6 +523,7 @@ export function createAssistant(host: Host) {
 		streaming = new AbortController();
 		setBusy(true);
 		let reply: { item: Item & { kind: 'assistant' }; el: HTMLElement } | null = null;
+		let compacting: HTMLElement | null = null;
 		let frame = 0;
 		const flush = () => {
 			frame = 0;
@@ -547,8 +581,21 @@ export function createAssistant(host: Host) {
 						const note: Item = { kind: 'note', text: event.message };
 						items.push(note);
 						log.append(renderItem(note));
+					} else if (event.t === 'compacting') {
+						if (frame) flush();
+						reply = null;
+						compacting = compactingLine();
+						log.append(compacting);
+						scrollDown();
+					} else if (event.t === 'compacted') {
+						compacting?.remove();
+						compacting = null;
+						items.push(event.item);
+						log.append(renderCompacted(event.item));
+						scrollDown();
 					} else if (event.t === 'done') {
-						setCost(event.total);
+						compacting?.remove();
+						setUsage(event.total, event.context ?? context);
 					}
 				}
 			}
@@ -627,7 +674,35 @@ export function createAssistant(host: Host) {
 			return;
 		await fetch(`/__writer/ai/thread?slug=${slug}`, { method: 'DELETE' });
 		await load(true);
-		setCost(0);
+		setUsage(0, 0);
+	});
+
+	// Compact: like Claude's /compact. Summarizes the conversation so each new message re-reads less.
+	compactBtn.addEventListener('click', async () => {
+		const slug = host.slug();
+		if (!slug || streaming) return;
+		streaming = new AbortController();
+		setBusy(true);
+		const line = compactingLine();
+		log.append(line);
+		scrollDown();
+		try {
+			const res = await fetch(`/__writer/ai/compact?slug=${slug}`, { method: 'POST', signal: streaming.signal });
+			const body = await res.json();
+			if (!res.ok) throw new Error(body.error ?? res.statusText);
+			if (host.slug() === slug && body.item) {
+				items.push(body.item);
+				log.append(renderCompacted(body.item));
+			}
+			setUsage(body.total ?? total, body.context ?? context);
+		} catch (err) {
+			if ((err as Error).name !== 'AbortError') host.toast(`Couldn't compact: ${(err as Error).message}`, true);
+		} finally {
+			line.remove();
+			streaming = null;
+			setBusy(false);
+			scrollDown();
+		}
 	});
 
 	for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) {
@@ -662,7 +737,7 @@ export function createAssistant(host: Host) {
 			loadedFor = null;
 			items = [];
 			renderAll();
-			setCost(0);
+			setUsage(0, 0);
 			if (layout.pane() === 'claude') load();
 		},
 	};

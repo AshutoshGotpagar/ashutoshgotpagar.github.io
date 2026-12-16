@@ -2,6 +2,7 @@
 // Makes no real Claude calls: the dev server must be started against fake-anthropic.mjs (see README).
 // Creates the post ai-test-post and its chat, and deletes both when it ends.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { OUT as OUT_ROOT, launch, navigate, sleep } from './browser.mjs';
 
@@ -11,6 +12,7 @@ const ROOT = new URL('../..', import.meta.url).pathname;
 const OUT = join(OUT_ROOT, 'assistant');
 mkdirSync(OUT, { recursive: true });
 const SLUG = 'ai-test-post';
+const FAKE_LOG = process.env.FAKE_LOG || join(homedir(), '.cache/headless-tests/fake.jsonl');
 const POST = join(ROOT, 'src/content/blog', `${SLUG}.md`);
 const status = await fetch(`${BASE}/__writer/ai/status`).then((r) => r.json());
 if (status.backend !== 'api') {
@@ -159,8 +161,38 @@ await navigate(page, `${BASE}/write?post=ai-test-post`);
 await sleep(2500);
 await waitFor(`document.querySelectorAll('#claude-log .card').length === 4`, 'cards after reload');
 ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied') && document.querySelector('#claude-log .card.set_field').classList.contains('applied')`), 'after a reload, the chat and card states are restored');
-ok(/This chat ≈ \$/.test(await js(`document.getElementById('claude-cost').textContent`)), `cost hint shown (${await js(`document.getElementById('claude-cost').textContent`)})`);
+ok(/^Context \d+(k)? · ≈ \$/.test(await js(`document.getElementById('claude-cost').textContent`)), `context and cost shown (${await js(`document.getElementById('claude-cost').textContent`)})`);
 await shot('c6-reloaded');
+
+// 10. Compact on request, like /compact: a divider with the summary, a smaller context, and the next
+//     message starts from the summary in a fresh history.
+const header = () => js(`document.getElementById('claude-cost').textContent`);
+const ctxOf = (t) => { const m = /Context (\d+)(k?)/.exec(t); return m ? Number(m[1]) * (m[2] ? 1000 : 1) : 0; };
+const ctxBefore = ctxOf(await header());
+ok(await js(`!document.getElementById('claude-compact').hidden`), 'a Compact button is shown once there is a conversation');
+await click('#claude-compact');
+await waitFor(`!!document.querySelector('#claude-log details.compacted')`, 'compacted divider');
+await busyDone();
+const divider = await js(`document.querySelector('#claude-log details.compacted summary').textContent`);
+ok(/^Compacted · \d+k? → \d+k? tokens$/.test(divider), `the divider shows the sizes before and after (${divider})`);
+await click('#claude-log details.compacted summary');
+ok((await js(`document.querySelector('#claude-log details.compacted .compact-summary').textContent`)).includes('moved his site to Astro'), 'the summary opens under the divider');
+ok(ctxOf(await header()) < ctxBefore, `the context shrinks (${ctxBefore} → ${ctxOf(await header())})`);
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'What next?'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('I have the summary'))`, 'reply after compaction');
+await busyDone();
+const sent = readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body.messages;
+ok(sent.length === 1 && sent[0].content.includes('<conversation_summary>') && sent[0].content.includes('<body>'), 'the next message starts a fresh history with the summary and the full post');
+
+// 11. Compact automatically when a turn's context passes the threshold (50k by default)
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'LONG CONTEXT please'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`document.querySelectorAll('#claude-log details.compacted').length === 2`, 'automatic compaction');
+await busyDone();
+ok((await js(`[...document.querySelectorAll('#claude-log details.compacted summary')].at(-1).textContent`)).match(/^Conversation compacted · 6\dk → /), 'a long turn is compacted automatically');
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+ok((await js(`document.querySelectorAll('#claude-log details.compacted').length`)) === 2, 'compactions are still shown after a reload');
+await shot('c7-compacted');
 
 console.log(`${fails} failed; page errors:`, JSON.stringify(errors));
 await b.close();

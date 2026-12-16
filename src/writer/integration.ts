@@ -35,7 +35,8 @@ export default function writer(): AstroIntegration {
 					env.WRITER_AI_BACKEND === 'api'
 						? new ApiBackend(env.ANTHROPIC_API_KEY || undefined)
 						: new ClaudeCodeBackend(fileURLToPath(new URL('./cards-mcp.mjs', import.meta.url)));
-				const ai = new Assistant(root, posts, backend);
+				// Long chats are compacted once a message's context passes WRITER_COMPACT_AT tokens (default 50k).
+				const ai = new Assistant(root, posts, backend, Number(env.WRITER_COMPACT_AT) || undefined);
 				logger.info(`Claude assistant: ${backend.name === 'api' ? 'Claude API' : 'your Claude Code login'}`);
 				scopeReloads(server);
 				server.middlewares.use('/__writer', (req, res) => {
@@ -132,9 +133,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, await ai.status());
 
 		case 'GET /ai/thread': {
-			const { display, cost } = await ai.thread(slug());
-			return send(res, 200, { display, cost });
+			const { display, cost, context } = await ai.thread(slug());
+			return send(res, 200, { display, cost, context: context ?? 0 });
 		}
+
+		case 'POST /ai/compact':
+			return send(res, 200, await ai.compact(slug(), abortOnClose(res)));
 
 		case 'DELETE /ai/thread':
 			await ai.clear(slug());

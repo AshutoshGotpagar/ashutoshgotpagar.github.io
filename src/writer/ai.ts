@@ -16,19 +16,25 @@ export type DisplayItem =
 	| { kind: 'user'; text: string }
 	| { kind: 'assistant'; text: string }
 	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus }
-	| { kind: 'note'; text: string };
+	| { kind: 'note'; text: string }
+	/** The conversation before this point was summarized; Claude carries on from the summary. */
+	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
 
 export type ChatEvent =
 	| { t: 'text'; text: string }
 	| { t: 'card'; card: Extract<DisplayItem, { kind: 'card' }> }
 	| { t: 'activity'; text: string }
-	| { t: 'done'; cost: number; total: number }
+	| { t: 'compacting' }
+	| { t: 'compacted'; item: Extract<DisplayItem, { kind: 'compacted' }> }
+	| { t: 'done'; cost: number; total: number; context: number }
 	| { t: 'error'; message: string; setup?: boolean };
 
 /** What a backend keeps between turns: API message history, or a Claude Code session id. */
 export interface BackendState {
 	messages?: any[];
 	sessionId?: string;
+	/** Tokens sent with every call whatever the conversation: system prompt and tools. */
+	fixed?: number;
 }
 
 interface Thread {
@@ -39,6 +45,10 @@ interface Thread {
 	reported: Record<string, CardStatus>;
 	postHash: string;
 	cost: number;
+	/** Tokens Claude read on the last call: what each new message re-reads. */
+	context?: number;
+	/** A summary to put in front of the next message, when the backend couldn't keep it itself. */
+	carry?: string;
 }
 
 export interface SystemParts {
@@ -71,8 +81,26 @@ export interface Backend {
 	chatRules?: string;
 	status(): Promise<Status>;
 	inline(system: SystemParts, prompt: string, signal: AbortSignal): AsyncGenerator<string>;
-	/** Runs one chat turn, including any tool calls, and returns its cost in USD (0 on a plan). */
-	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal): Promise<number>;
+	/** Runs one chat turn, including any tool calls. */
+	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal): Promise<TurnResult>;
+	/** Summarizes the conversation so far, so it continues from the summary with a smaller context. */
+	compact(state: BackendState, system: SystemParts, focus: string, context: number, signal: AbortSignal): Promise<Compaction>;
+}
+
+export interface TurnResult {
+	/** USD (0 on a plan). */
+	cost: number;
+	/** Context size of the turn's last call: input, cache reads and cache writes. */
+	context: number;
+}
+
+export interface Compaction {
+	summary: string;
+	/** Context size after compacting (an estimate where the backend can't measure it). */
+	after: number;
+	cost: number;
+	/** True when the backend dropped the history, so the summary must go in front of the next message. */
+	carry: boolean;
 }
 
 /** An error to show in the panel; `setup` means Claude isn't connected. */
@@ -119,6 +147,9 @@ Your tools put proposals in front of him as cards he can apply with one click. P
 Quote the post exactly, as plain text without Markdown syntax. Keep each quote inside one paragraph, and make it long enough to be unique: a sentence or a distinctive phrase. Nothing changes until he applies a card, and you'll be told which cards he applied or dismissed.
 
 Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.`;
+
+/** What a compaction summary must keep, for a conversation about writing a post. */
+export const COMPACT_FOCUS = `Summarize for continuing to help write this blog post. Keep: what the post is about and who it is for; every fact, experience, opinion and detail he told you, in his words where possible; decisions about structure, tone and title; useful findings from files you read and pages you searched, with their paths or links; the state of the draft and which sections still need work; cards he applied or dismissed, and why if he said; and open questions. Drop the raw file contents, search results and old copies of the post.`;
 
 // ---------- tools (cards) ----------
 
@@ -227,6 +258,8 @@ export class Assistant {
 		private root: string,
 		private posts: Posts,
 		private backend: Backend,
+		/** Compact automatically once a turn's context passes this many tokens. */
+		private compactAt = 50_000,
 	) {
 		this.dir = path.join(root, '.writer', 'ai');
 	}
@@ -324,7 +357,9 @@ export class Assistant {
 			thread.postHash = '';
 		}
 		const reportedBefore = { ...thread.reported };
+		const carryBefore = thread.carry;
 		let cost = 0;
+		let ok = false;
 		try {
 			const prompt = this.userTurn(thread, input);
 			thread.display.push({ kind: 'user', text: input.label || input.message });
@@ -350,21 +385,26 @@ export class Assistant {
 					emit({ t: 'activity', text: line });
 				},
 			};
-			const rules = [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n');
-			const system = await this.system(slug, rules);
+			const system = await this.chatSystem(slug);
+			let result: TurnResult;
 			try {
-				cost = await this.backend.turn(thread.state, system, prompt, hooks, signal);
+				result = await this.backend.turn(thread.state, system, prompt, hooks, signal);
 			} catch (err) {
 				if (!(err instanceof SessionLost)) throw err;
 				// Start a new session that carries the conversation so far, so nothing is lost.
 				thread.postHash = '';
+				thread.carry = undefined;
 				const fresh = `${this.recap(thread)}\n\n${this.userTurn(thread, input)}`;
-				cost = await this.backend.turn(thread.state, system, fresh, hooks, signal);
+				result = await this.backend.turn(thread.state, system, fresh, hooks, signal);
 			}
+			cost += result.cost;
+			thread.context = result.context;
+			ok = true;
 		} catch (err) {
 			// Claude may not have seen this turn, so send the post and card feedback again next time.
 			thread.postHash = '';
 			thread.reported = reportedBefore;
+			thread.carry = carryBefore;
 			if (signal.aborted) thread.display.push({ kind: 'note', text: 'Stopped.' });
 			else {
 				const { message, setup } = describe(err);
@@ -374,15 +414,76 @@ export class Assistant {
 		} finally {
 			thread.cost += cost;
 			await this.save(slug, thread);
-			this.busy.delete(slug);
-			emit({ t: 'done', cost, total: thread.cost });
 		}
+		// Compact now, while the conversation is still in the prompt cache, rather than when he next writes.
+		if (ok && !signal.aborted && (thread.context ?? 0) >= this.compactAt) {
+			try {
+				cost += await this.compactThread(slug, thread, 'auto', emit, signal);
+			} catch (err) {
+				// The conversation still works uncompacted; say so and carry on.
+				const note = { kind: 'note' as const, text: `Couldn't compact the conversation: ${describe(err).message}` };
+				thread.display.push(note);
+				emit({ t: 'activity', text: note.text });
+			}
+			await this.save(slug, thread);
+		}
+		this.busy.delete(slug);
+		emit({ t: 'done', cost, total: thread.cost, context: thread.context ?? 0 });
+	}
+
+	/** Compacts a conversation on request (the panel's Compact button). */
+	async compact(slug: string, signal: AbortSignal) {
+		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
+		this.busy.add(slug);
+		try {
+			const thread = await this.thread(slug);
+			if (!thread.display.some((d) => d.kind === 'user')) throw new HttpError(400, 'There is no conversation to compact yet.');
+			if (thread.backend !== this.backend.name || (!thread.state.sessionId && !thread.state.messages?.length)) {
+				throw new HttpError(400, 'This conversation has no live session to compact. It will start a fresh one on your next message.');
+			}
+			let item: Extract<DisplayItem, { kind: 'compacted' }> | undefined;
+			await this.compactThread(slug, thread, 'manual', (e) => e.t === 'compacted' && (item = e.item), signal);
+			await this.save(slug, thread);
+			return { item, context: thread.context ?? 0, total: thread.cost };
+		} finally {
+			this.busy.delete(slug);
+		}
+	}
+
+	private async compactThread(
+		slug: string,
+		thread: Thread,
+		trigger: 'auto' | 'manual',
+		emit: (e: ChatEvent) => void,
+		signal: AbortSignal,
+	): Promise<number> {
+		emit({ t: 'compacting' });
+		const before = thread.context ?? 0;
+		const result = await this.backend.compact(thread.state, await this.chatSystem(slug), COMPACT_FOCUS, before, signal);
+		const item = { kind: 'compacted' as const, summary: result.summary, before, after: result.after, trigger };
+		thread.display.push(item);
+		thread.context = result.after;
+		thread.cost += result.cost;
+		thread.carry = result.carry ? result.summary : undefined;
+		thread.postHash = ''; // the summary describes the post; send the real thing with the next message
+		emit({ t: 'compacted', item });
+		return result.cost;
+	}
+
+	private chatSystem(slug: string) {
+		return this.system(slug, [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n'));
 	}
 
 	/** The conversation so far, as text, for a new session that replaces a lost one. */
 	private recap(thread: Thread) {
 		const lines: string[] = [];
-		for (const d of thread.display.slice(0, -1)) {
+		const items = thread.display.slice(0, -1);
+		const last = items.findLastIndex((d) => d.kind === 'compacted');
+		if (last >= 0) {
+			const c = items[last] as Extract<DisplayItem, { kind: 'compacted' }>;
+			lines.push(`Summary of the conversation before this point:\n${c.summary}`);
+		}
+		for (const d of items.slice(last + 1)) {
 			if (d.kind === 'user') lines.push(`Author: ${d.text}`);
 			else if (d.kind === 'assistant') lines.push(`You: ${d.text}`);
 			else if (d.kind === 'card') {
@@ -398,6 +499,12 @@ export class Assistant {
 	/** The message Claude sees: card feedback, the post (if it changed), the selection and the message. */
 	private userTurn(thread: Thread, input: { message: string; post: PostSnapshot; selection?: string }) {
 		const parts: string[] = [];
+		if (thread.carry) {
+			parts.push(
+				`<conversation_summary>\nYour conversation with him about this post so far was compacted into this summary. Carry on from it.\n\n${thread.carry}\n</conversation_summary>`,
+			);
+			thread.carry = undefined;
+		}
 
 		const changes: string[] = [];
 		for (const d of thread.display) {

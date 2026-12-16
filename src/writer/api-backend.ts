@@ -71,6 +71,7 @@ export class ApiBackend implements Backend {
 		messages.push({ role: 'user', content: prompt }); // history is append-only
 		const system = this.system(parts);
 		let cost = 0;
+		let context = 0;
 		try {
 			for (let step = 0; step < MAX_STEPS; step++) {
 				const stream = this.client.beta.messages.stream(
@@ -94,6 +95,7 @@ export class ApiBackend implements Backend {
 
 				const message = await stream.finalMessage();
 				cost += costOf(message.usage);
+				context = contextOf(message.usage);
 				messages.push({ role: 'assistant', content: message.content as Anthropic.Beta.BetaContentBlockParam[] });
 
 				if (message.stop_reason === 'refusal') throw new AiError('Claude declined to continue this request.');
@@ -116,11 +118,61 @@ export class ApiBackend implements Backend {
 					}),
 				});
 			}
-			return cost;
+			return { cost, context };
 		} catch (err) {
 			throw toAiError(err);
 		}
 	}
+
+	/**
+	 * The API has no /compact here, so ask for the summary inside the conversation (same system
+	 * and tools, so it reads from the prompt cache), then start the history over. The assistant
+	 * puts the summary in front of the next message.
+	 */
+	async compact(state: BackendState, parts: SystemParts, focus: string, _context: number, signal: AbortSignal) {
+		const messages = (state.messages ?? []) as Anthropic.Beta.BetaMessageParam[];
+		if (!messages.length) throw new AiError('There is no conversation to compact yet.');
+		const system = this.system(parts);
+		const request: Anthropic.Beta.BetaMessageParam = {
+			role: 'user',
+			content: `<compact_request>\n${focus}\n\nWrite only the summary, as Markdown. Don't call any tools.\n</compact_request>`,
+		};
+		try {
+			const message = await this.client.beta.messages
+				.stream(
+					{
+						model: MODEL,
+						max_tokens: 8000,
+						betas: BETAS,
+						fallbacks: 'default',
+						output_config: { effort: 'medium' },
+						cache_control: { type: 'ephemeral' },
+						system,
+						tools: SDK_TOOLS,
+						messages: [...messages, request],
+					},
+					{ signal },
+				)
+				.finalMessage();
+			if (message.stop_reason === 'refusal') throw new AiError('Claude declined to summarize this conversation.');
+			const summary = message.content
+				.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text')
+				.map((b) => b.text)
+				.join('')
+				.trim();
+			if (!summary) throw new AiError('Claude returned an empty summary.');
+			state.messages = [];
+			// No call has measured the new context yet: estimate it as system, tools and summary.
+			const after = Math.round((JSON.stringify(system).length + JSON.stringify(SDK_TOOLS).length + summary.length) / 4);
+			return { summary, after, cost: costOf(message.usage), carry: true };
+		} catch (err) {
+			throw toAiError(err);
+		}
+	}
+}
+
+function contextOf(u: Anthropic.Beta.BetaUsage) {
+	return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
 }
 
 function costOf(u: Anthropic.Beta.BetaUsage) {

@@ -11,11 +11,11 @@ let n = 0;
 const sse = (res, type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function stream(res, blocks, stopReason) {
+async function stream(res, blocks, stopReason, inputTokens = 1200) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
 	sse(res, 'message_start', {
 		message: { id: `msg_${++n}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null,
-			usage: { input_tokens: 1200, output_tokens: 1, cache_creation_input_tokens: 900, cache_read_input_tokens: 0 } },
+			usage: { input_tokens: inputTokens, output_tokens: 1, cache_creation_input_tokens: 900, cache_read_input_tokens: 0 } },
 	});
 	let i = 0;
 	for (const b of blocks) {
@@ -67,7 +67,12 @@ createServer(async (req, res) => {
 		const sel = lastText.match(/<selection>\n([\s\S]*?)\n<\/selection>/)?.[1];
 		return stream(res, [text(sel ? 'It was easier than I expected.' : 'A brand new sentence from Claude.')], 'end_turn');
 	}
-	if (afterTools) return stream(res, [text('Overall: a solid start. Tighten the opening and back up the numbers.')], 'end_turn');
+	// Context grows with the conversation, like the real API; "LONG CONTEXT" pretends it's huge.
+	const input = lastText.includes('LONG CONTEXT') ? 60_000 : 1000 + Math.round(JSON.stringify(body.messages).length / 4);
+	if (lastText.includes('<compact_request>')) {
+		return stream(res, [text('He moved his site to Astro over a weekend; the build takes 2 seconds. He applied the tightened opening and the title "Moving my site to Astro in a weekend". Open question: what the old build took.')], 'end_turn', input);
+	}
+	if (afterTools) return stream(res, [text('Overall: a solid start. Tighten the opening and back up the numbers.')], 'end_turn', input);
 	if (lastText.includes('Review this draft')) {
 		return stream(res, [
 			text('Two things stand out.'),
@@ -87,5 +92,6 @@ createServer(async (req, res) => {
 	}
 	const feedback = lastText.includes('<card_feedback>') ? ' I see you applied my edit.' : '';
 	const unchanged = lastText.includes('(unchanged since my last message)') ? ' (post unchanged)' : '';
-	return stream(res, [text(`Here is a **reply** with a list:${feedback}${unchanged}\n\n- one\n- two`)], 'end_turn');
+	const summary = lastText.includes('<conversation_summary>') ? ' I have the summary.' : '';
+	return stream(res, [text(`Here is a **reply** with a list:${feedback}${unchanged}${summary}\n\n- one\n- two`)], 'end_turn', input);
 }).listen(PORT, () => console.log(`fake Anthropic API on :${PORT}`));
