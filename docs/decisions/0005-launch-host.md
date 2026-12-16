@@ -1,6 +1,6 @@
 # 0005. Launch on GitHub Pages at ashutoshgotpagar.github.io
 
-- **Status:** Proposed. If accepted, it replaces the hosting part of 0002.
+- **Status:** Accepted on 2026-12-16. It replaces the hosting part of 0002.
 - **Date:** 2026-12-16
 - **Issue:** ASH-44
 

@@ -11,7 +11,7 @@ bun run new "My post title"    # creates src/content/blog/my-post-title.md as a 
 
 1. Write the post in Markdown in the new file. The page reloads as you save.
 2. Fill in `description`. It shows in the post list and in link previews.
-3. When the post is ready, set `draft: false` and commit.
+3. When the post is ready, set `draft: false`, commit and push to `main`. GitHub Actions deploys it to https://ashutoshgotpagar.github.io in a minute or two.
 
 **Drafts:** they show in `bun run dev` with a "draft" badge, but are left out of the built site and the RSS feed. There are two reference drafts:
 

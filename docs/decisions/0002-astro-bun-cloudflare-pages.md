@@ -1,6 +1,6 @@
 # 0002. Astro with bun, hosted on Cloudflare Pages
 
-- **Status:** Accepted
+- **Status:** Accepted. The hosting part is superseded by 0005 (GitHub Pages for launch).
 - **Date:** 2026-12-16
 - **Issue:** ASH-41, ASH-44
 
