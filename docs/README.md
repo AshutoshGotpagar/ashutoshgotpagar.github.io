@@ -1,0 +1,20 @@
+# Project knowledge
+
+This folder records why the project is the way it is, so that settled questions don't get reopened. Tasks don't belong here; they live in Linear.
+
+| File | What goes in it |
+|---|---|
+| `decisions/` | One file per decision: what was chosen, why, and what was rejected. Never edit an old decision to change it. Write a new one that supersedes it. |
+| `ideas.md` | Rough ideas that aren't tasks yet. When one becomes work, link its Linear issue. When one is dropped, say why. |
+| `inspiration.md` | Examples worth learning from, each with what to borrow from it. |
+
+**Before reopening a question:** search `decisions/` first. If the decision already exists, either follow it or write a new decision that supersedes it, and explain what changed.
+
+## Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](decisions/0001-own-site-not-a-blogging-platform.md) | Build and host my own site, not a blogging platform | Accepted |
+| [0002](decisions/0002-astro-bun-cloudflare-pages.md) | Astro with bun, hosted on Cloudflare Pages | Accepted |
+| [0003](decisions/0003-domain.md) | Domain name: gotpagar.dev or .com | Proposed (ASH-40) |
+| [0004](decisions/0004-comments-and-analytics.md) | giscus for comments, Cloudflare Web Analytics | Proposed (ASH-46) |

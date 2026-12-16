@@ -1,0 +1,26 @@
+# Ideas
+
+These are rough ideas, not yet tasks. Add new ones at the top of a section, in the form `- YYYY-MM-DD: idea, with why it's interesting`. When an idea turns into work, add `→ ASH-n`. When one is dropped, add `✗ dropped: why`.
+
+## Open
+
+- 2026-12-16: **Interactive explainer posts** in the style of Sam Rose and Josh Comeau. The style-recalc demo in `~/Work/style-recalc-demo` already has the scenario, the traced numbers and an annotated video, so it could be the first one.
+- 2026-12-16: A **`/now` page** saying what I'm focused on this month. Cheap to build and to keep current.
+- 2026-12-16: A **TIL section**: short notes that keep the site active between long posts.
+- 2026-12-16: A **lab or craft page** for small experiments and UI toys that aren't full projects.
+- 2026-12-16: **Personality lists**, for example `/uses` (setup: Omarchy on a MacBook, Zed and so on) or `/bookshelf`.
+- 2026-12-16: **Post idea:** running Omarchy (Hyprland) on a MacBook with Asahi Linux, covering what works, what I changed, and the external-monitor brightness dead end.
+- 2026-12-16: **Post idea:** building the price tracker for Indian stores and OLX.
+- 2026-12-16: **Post idea:** moving from VS Code to Zed. Write it at the end of the 14-day plan.
+- 2026-12-16: **Cross-post** to dev.to or Hashnode with a canonical link back, to reach more readers (see decision 0001).
+- 2026-12-16: **Redesign yearly** and keep an archive of past versions, as Lynn Fisher does.
+
+## Became work
+
+- 2026-12-16: Projects showcase with a card per project → ASH-43
+- 2026-12-16: Comments and analytics → ASH-46 (decision 0004)
+
+## Dropped
+
+- 2026-12-16: Newsletter. ✗ dropped for now: out of scope for the first version, so reconsider once there are regular readers.
+- 2026-12-16: A CMS. ✗ dropped: Markdown files in git are simpler and fit the workflow (decision 0001).

@@ -23,3 +23,7 @@ Fill these in when scaffolding (ASH-41).
   - Projects go in `src/content/projects/` (ASH-43).
   - Text in Ashutosh's own voice (About, posts) is drafted by Claude and marked for Ashutosh to rewrite. Never publish it as final.
 - **Performance:** ship no client-side JavaScript unless a page needs it, so the site stays fast.
+
+## Knowledge
+
+@docs/README.md
