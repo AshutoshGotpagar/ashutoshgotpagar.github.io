@@ -34,7 +34,7 @@ export class ApiBackend implements Backend {
 	}
 
 	private system(parts: SystemParts): Anthropic.Beta.BetaTextBlockParam[] {
-		// The base prompt and the writing samples rarely change, so they are cached together.
+		// The base prompt and his writing samples rarely change, so they are cached together.
 		return [
 			{ type: 'text', text: parts.base },
 			{ type: 'text', text: parts.context, cache_control: { type: 'ephemeral' } },
