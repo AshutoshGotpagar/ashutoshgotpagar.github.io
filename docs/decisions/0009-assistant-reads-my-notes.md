@@ -1,6 +1,6 @@
 # 0009. Let the writing assistant read my setup notes
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended by 0010: web search, and pages from listed sites
 - **Date:** 2026-12-16
 - **Issue:** ASH-48
 - **Amends:** 0008, which gave the panel no access to anything beyond the post

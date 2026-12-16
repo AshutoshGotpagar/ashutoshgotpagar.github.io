@@ -85,6 +85,13 @@ export class AiError extends Error {
 	}
 }
 
+/** The backend lost the conversation (a resumed session no longer exists). */
+export class SessionLost extends Error {
+	constructor() {
+		super('The earlier conversation could not be resumed.');
+	}
+}
+
 // ---------- prompts ----------
 
 export const BASE = `You are the writing assistant built into the private editor that Ashutosh Gotpagar uses to write his blog (https://ashutoshgotpagar.github.io). He is a software developer. His posts are about things he builds, problems he solves and things he learns.
@@ -344,7 +351,16 @@ export class Assistant {
 				},
 			};
 			const rules = [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n');
-			cost = await this.backend.turn(thread.state, await this.system(slug, rules), prompt, hooks, signal);
+			const system = await this.system(slug, rules);
+			try {
+				cost = await this.backend.turn(thread.state, system, prompt, hooks, signal);
+			} catch (err) {
+				if (!(err instanceof SessionLost)) throw err;
+				// Start a new session that carries the conversation so far, so nothing is lost.
+				thread.postHash = '';
+				const fresh = `${this.recap(thread)}\n\n${this.userTurn(thread, input)}`;
+				cost = await this.backend.turn(thread.state, system, fresh, hooks, signal);
+			}
 		} catch (err) {
 			// Claude may not have seen this turn, so send the post and card feedback again next time.
 			thread.postHash = '';
@@ -361,6 +377,22 @@ export class Assistant {
 			this.busy.delete(slug);
 			emit({ t: 'done', cost, total: thread.cost });
 		}
+	}
+
+	/** The conversation so far, as text, for a new session that replaces a lost one. */
+	private recap(thread: Thread) {
+		const lines: string[] = [];
+		for (const d of thread.display.slice(0, -1)) {
+			if (d.kind === 'user') lines.push(`Author: ${d.text}`);
+			else if (d.kind === 'assistant') lines.push(`You: ${d.text}`);
+			else if (d.kind === 'card') {
+				const what = d.input.quote ?? d.input.after ?? d.input.field ?? '';
+				lines.push(`[Your ${d.tool} card${what ? ` on "${String(what).slice(0, 80)}"` : ''}: ${d.status}]`);
+			}
+		}
+		const text = lines.join('\n\n');
+		const recent = text.length > 60_000 ? `…\n${text.slice(-60_000)}` : text;
+		return `<earlier_conversation>\nYour earlier conversation with him about this post. The session that held it expired, so it is replayed here. Carry on from it.\n\n${recent}\n</earlier_conversation>`;
 	}
 
 	/** The message Claude sees: card feedback, the post (if it changed), the selection and the message. */
