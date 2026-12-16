@@ -5,10 +5,10 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 | Script | What it checks | Claude usage |
 |---|---|---|
 | `layout.test.mjs` | 30 layout and interaction checks at laptop and half-screen widths: panels, drawer, focus mode, autosave, Ctrl+J, slash menu, dialogs | none |
-| `screenshots.mjs [light\|dark] [size]` | Screenshots at laptop, monitor, third and half widths, to look at by eye | none |
+| `screenshots.mjs [light\|dark\|both] [size]` | 56 screenshots: laptop, monitor, third and half widths, light and dark, to look at by eye. Runs 4 workers in parallel: 22 s, against 84 s with one | none |
 | `assistant.test.mjs` | 20 checks of the Claude panel and inline rewrite, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
-Screenshots go to `~/.cache/my-site-e2e/out/`. Each script exits non-zero if a check fails.
+Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.
 
 ## Running
 
@@ -16,17 +16,18 @@ The layout test and screenshots use the dev server you already have running (`bu
 
 ```bash
 node tests/e2e/layout.test.mjs
-node tests/e2e/screenshots.mjs dark half
+node tests/e2e/screenshots.mjs            # everything, light and dark
+node tests/e2e/screenshots.mjs dark half  # one combination
 ```
 
-They create a made-up post and chat (`fixture.mjs`) and delete them at the end. Never use a real draft as a fixture: this repo is public.
+They create made-up posts and chats (`fixture.mjs`, one per worker) and delete them at the end. Never use a real draft as a fixture: this repo is public.
 
 ### Assistant test
 
 This test needs a dev server that talks to the fake API, not to your Claude login. Start both in capped scopes on spare ports, run the test, then stop them:
 
 ```bash
-systemd-run --user --scope --unit=my-site-fake-api -p MemoryMax=256M -- node tests/e2e/fake-anthropic.mjs 4499 ~/.cache/my-site-e2e/fake.jsonl &
+systemd-run --user --scope --unit=my-site-fake-api -p MemoryMax=256M -- node tests/e2e/fake-anthropic.mjs 4499 ~/.cache/headless-tests/fake.jsonl &
 WRITER_AI_BACKEND=api ANTHROPIC_BASE_URL=http://127.0.0.1:4499 ANTHROPIC_API_KEY=test-key \
   systemd-run --user --scope --unit=my-site-dev-test -p MemoryMax=2G -p MemorySwapMax=512M -- ./node_modules/.bin/astro dev --port 4400 &
 E2E_BASE=http://localhost:4400 node tests/e2e/assistant.test.mjs
@@ -39,10 +40,12 @@ Astro allows one dev server per project folder, so run this from a second checko
 
 This laptop's `/tmp` is RAM, and on 2026-12-16 eight parallel test browsers filled it until the session was killed (`~/Projects/_system/docs/decisions/0004-memory-safe-testing.md`). `browser.mjs` prevents that:
 
-- **One browser at a time.** A second `launch()` fails while one is running. Run the scripts one after another, never in parallel.
-- **Capped.** Chromium runs in its own systemd scope with a 1 GB memory cap and a 10-minute limit. If it goes over, only the browser is killed. `E2E_MEMORY_MAX` and `E2E_MAX_SECONDS` change the limits.
+- **One test browser per machine.** The lock in `~/.cache/headless-tests/` is shared by every project that copies this file. A second `launch()` fails while one is running, whichever project started it. Run the scripts one after another.
+- **Parallel work uses workers, not more browsers.** `b.worker()` opens an isolated browser context (its own `localStorage`, cookies and cache) with its own page, inside the one browser. At most 4. Measured with `/write` open: another browser costs about 315 MB, a worker about 170 MB. Plain tabs cost 120 MB but share `localStorage`, which breaks the layout tests, so don't use them. Give each worker its own fixture (`makeFixture(n)`).
+- **Capped.** Chromium runs in its own systemd scope with a 1.5 GB memory cap (the 4-worker screenshot pass peaks at about 1.15 GB) and a 10-minute limit. If it goes over, only the browser is killed. `E2E_MEMORY_MAX` and `E2E_MAX_SECONDS` change the limits.
 - **Light.** It runs the real binary, not Omarchy's wrapper, with no extensions (the system policy would install about 430 MB into each new profile), no GPU process and no D-Bus. Without D-Bus, Chromium can't move itself out of the capped scope.
-- **On disk, and cleaned up.** The profile and Chromium's temp files go in `~/.cache/my-site-e2e/profiles/<pid>` and are deleted when the test ends, however it ends. Anything a killed run leaves behind is swept up at the next start.
+- **On disk, and cleaned up.** The profile and Chromium's temp files go in `~/.cache/headless-tests/p/<pid>` (kept short: Chromium's socket path must fit in 107 characters) and are deleted when the test ends, however it ends. Anything a killed run leaves behind is swept up at the next start.
+- **The assistant test stays sequential.** The fake API plays back one scripted conversation in order.
 - **Checks first.** It won't start with less than 1.5 GB of memory available, or with `/tmp` more than 70% full.
 
 Always import `launch` from `browser.mjs`. Never spawn `chromium` yourself.

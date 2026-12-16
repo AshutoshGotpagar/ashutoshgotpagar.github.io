@@ -3,13 +3,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const SLUG = 'e2e-layout-fixture';
-export const TITLE = 'Layout fixture (safe to delete)';
 export const FIRST_PARAGRAPH = 'Last spring I built a bookshelf for the hallway. It took three weekends instead of one.';
-
 const ROOT = new URL('../..', import.meta.url).pathname;
-const POST = join(ROOT, 'src/content/blog', `${SLUG}.md`);
-const CHAT = join(ROOT, '.writer/ai', `${SLUG}.json`);
 
 const para = (topic, n) =>
 	Array.from({ length: n }, (_, i) =>
@@ -71,14 +66,30 @@ const chat = {
 	],
 };
 
-export function setupFixture() {
-	writeFileSync(POST, `---\ntitle: '${TITLE}'\ndescription: ''\npubDate: 2026-01-01\ndraft: true\n---\n\n${body}`);
-	mkdirSync(join(ROOT, '.writer/ai'), { recursive: true });
-	writeFileSync(CHAT, JSON.stringify(chat, null, '\t'));
+/** A fixture post and chat; give parallel workers different numbers so they never share a file. */
+export function makeFixture(n = 0) {
+	const slug = n ? `e2e-layout-fixture-${n}` : 'e2e-layout-fixture';
+	const title = n ? `Layout fixture ${n} (safe to delete)` : 'Layout fixture (safe to delete)';
+	const post = join(ROOT, 'src/content/blog', `${slug}.md`);
+	const chatFile = join(ROOT, '.writer/ai', `${slug}.json`);
+	return {
+		slug,
+		title,
+		setup() {
+			writeFileSync(post, `---\ntitle: '${title}'\ndescription: ''\npubDate: 2026-01-01\ndraft: true\n---\n\n${body}`);
+			mkdirSync(join(ROOT, '.writer/ai'), { recursive: true });
+			writeFileSync(chatFile, JSON.stringify(chat, null, '\t'));
+		},
+		/** Delete only this fixture's own files. */
+		remove() {
+			rmSync(post, { force: true });
+			rmSync(chatFile, { force: true });
+		},
+	};
 }
 
-/** Delete only the fixture's own files. */
-export function removeFixture() {
-	rmSync(POST, { force: true });
-	rmSync(CHAT, { force: true });
-}
+const single = makeFixture();
+export const SLUG = single.slug;
+export const TITLE = single.title;
+export const setupFixture = single.setup;
+export const removeFixture = single.remove;

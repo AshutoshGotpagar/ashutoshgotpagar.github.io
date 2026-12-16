@@ -41,3 +41,4 @@ Each item gets fixed in order, then checked with screenshots at all four sizes a
 ## Found while testing
 
 - **The slash menu runs off the bottom of a short window.** With the cursor low on a 750 px-tall screen, the `/` menu opens downwards and its bottom edge is 33 px below the window. It should open upwards, or get shorter. The layout test only checks its top edge for now.
+- **Long titles are cut off at narrow widths.** At 1000 px with the panel open, the title field clips "Layout fixture 4 (safe to delete)" instead of wrapping. It should wrap onto a second line, like the heading it stands for.

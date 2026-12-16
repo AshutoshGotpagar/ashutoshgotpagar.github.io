@@ -3,7 +3,10 @@
 // Why this exists: /tmp is RAM on this laptop, and the system Chromium force-installs
 // ~430 MB of extensions into every new profile. Eight parallel test browsers once filled
 // /tmp and memory until the desktop session died. So this launcher:
-//   - runs ONE test browser at a time (a lock file; a second launch fails fast),
+//   - runs ONE test browser per machine, across all projects (a shared lock file in
+//     ~/.cache/headless-tests; a second launch fails fast),
+//   - runs parallel work as workers: isolated browser contexts in that one browser
+//     (about 170 MB each, against about 315 MB for another browser), at most 4,
 //   - refuses to start when memory or /tmp is already low,
 //   - starts the real Chromium binary, not Omarchy's /usr/bin/chromium wrapper (which adds
 //     your personal flags and extensions), without extensions, downloads or a GPU process,
@@ -17,17 +20,21 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const HOME = join(homedir(), '.cache', 'my-site-e2e');
-const PROFILES = join(HOME, 'profiles');
+// Shared by every project's copy of this file: one lock, one place for profiles.
+const HOME = join(homedir(), '.cache', 'headless-tests');
+// Short on purpose: Chromium's socket lives under here, and Unix socket paths max out at 107 characters.
+const PROFILES = join(HOME, 'p');
 const LOCK = join(HOME, 'browser.lock');
-export const OUT = process.env.E2E_OUT || join(HOME, 'out');
+const PROJECT = basename(new URL('../..', import.meta.url).pathname).replace(/^\./, '');
+export const OUT = process.env.E2E_OUT || join(HOME, 'out', PROJECT);
 
 const LIMITS = {
-	memoryMax: process.env.E2E_MEMORY_MAX || '1G', // the browser is killed if it goes past this
+	memoryMax: process.env.E2E_MEMORY_MAX || '1500M', // the browser is killed if it goes past this
+	maxWorkers: 4, // isolated contexts in the one browser
 	maxSeconds: Number(process.env.E2E_MAX_SECONDS || 600), // and after this long, whatever happens
 	minAvailableMB: 1500, // don't start if the machine has less free memory than this
 	maxTmpUsed: 0.7, // or if /tmp (RAM) is fuller than this
@@ -41,7 +48,14 @@ const alive = (pid) => {
 		return false;
 	}
 };
-const scopeOf = (pid) => `my-site-e2e-${pid}.scope`;
+const scopeOf = (pid) => `headless-test-${pid}.scope`;
+const readLock = () => {
+	try {
+		return JSON.parse(readFileSync(LOCK, 'utf8'));
+	} catch {
+		return { pid: 0 };
+	}
+};
 const hasSystemd = () => spawnSync('systemd-run', ['--version'], { stdio: 'ignore' }).status === 0;
 const stopScope = (pid) => spawnSync('systemctl', ['--user', 'stop', scopeOf(pid)], { stdio: 'ignore' });
 
@@ -67,7 +81,7 @@ function sweep() {
 		if (pid) stopScope(pid);
 		rmSync(join(PROFILES, name), { recursive: true, force: true });
 	}
-	if (existsSync(LOCK) && !alive(Number(readFileSync(LOCK, 'utf8')))) rmSync(LOCK, { force: true });
+	if (existsSync(LOCK) && !alive(readLock().pid)) rmSync(LOCK, { force: true });
 }
 
 export class CDP {
@@ -116,14 +130,17 @@ export class CDP {
 export async function launch({ port = 9333, width = 1280, height = 720 } = {}) {
 	sweep();
 	if (existsSync(LOCK)) {
-		throw new Error(`Another test browser is running (pid ${readFileSync(LOCK, 'utf8')}). Run browser tests one at a time.`);
+		const { pid, project, script } = readLock();
+		throw new Error(`Another test browser is running (${project ?? '?'}: ${script ?? '?'}, pid ${pid}). One test browser per machine: use workers for parallel work.`);
 	}
 	preflight();
-	writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
+	writeFileSync(LOCK, JSON.stringify({ pid: process.pid, project: PROJECT, script: basename(process.argv[1] ?? '') }), { flag: 'wx' });
 
 	const pid = process.pid;
 	const dir = join(PROFILES, String(pid));
-	mkdirSync(join(dir, 'tmp'), { recursive: true });
+	mkdirSync(dir, { recursive: true });
+	const socketPath = join(dir, 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
+	if (socketPath.length > 107) throw new Error(`Profile path too long for Chromium's socket (${socketPath.length} > 107 characters): ${dir}`);
 	const binary = existsSync('/usr/lib/chromium/chromium') ? '/usr/lib/chromium/chromium' : 'chromium';
 	const chromium = [
 		binary,
@@ -156,7 +173,7 @@ export async function launch({ port = 9333, width = 1280, height = 720 } = {}) {
 	const env = {
 		...process.env,
 		// Chromium's own temp files go to disk, inside the profile, and are deleted with it.
-		TMPDIR: join(dir, 'tmp'),
+		TMPDIR: dir,
 		// No session bus: Chromium can't leave our capped scope, and has no keyring or portals.
 		DBUS_SESSION_BUS_ADDRESS: 'disabled:',
 	};
@@ -201,10 +218,40 @@ export async function launch({ port = 9333, width = 1280, height = 720 } = {}) {
 		const page = await CDP.connect(list.find((t) => t.type === 'page').webSocketDebuggerUrl);
 		const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 		const browser = await CDP.connect(version.webSocketDebuggerUrl);
+		const workers = new Set();
 		return {
 			page,
 			browser,
 			port,
+			/**
+			 * A worker for parallel work: its own browser context (separate localStorage,
+			 * cookies and cache) and its own page, sharing this browser's processes.
+			 */
+			async worker({ width = 1280, height = 720 } = {}) {
+				if (workers.size >= LIMITS.maxWorkers) throw new Error(`At most ${LIMITS.maxWorkers} workers per browser.`);
+				const { browserContextId } = await browser.send('Target.createBrowserContext');
+				const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId, newWindow: true, width, height });
+				const wpage = await CDP.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`);
+				const w = {
+					page: wpage,
+					async close() {
+						workers.delete(w);
+						wpage.close();
+						await browser.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+					},
+				};
+				workers.add(w);
+				return w;
+			},
+			/** Highest memory the browser has used so far, in MB (what the cap and the OOM killer see). */
+			memoryPeakMB() {
+				const cg = spawnSync('systemctl', ['--user', 'show', scopeOf(pid), '-p', 'ControlGroup', '--value'], { encoding: 'utf8' }).stdout.trim();
+				try {
+					return Math.round(Number(readFileSync(`/sys/fs/cgroup${cg}/memory.peak`, 'utf8')) / 1048576);
+				} catch {
+					return null;
+				}
+			},
 			async close() {
 				// Ask Chromium to quit so it finishes writing and removes its own files,
 				// then force-stop whatever is left.

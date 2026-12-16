@@ -18,7 +18,7 @@ Ashutosh Gotpagar's portfolio and blog. It shows the projects Ashutosh builds an
 | `bun run build` | Production build into `dist/`, without drafts. It must pass with no warnings. |
 | `bun run preview` | Serves `dist/` locally |
 
-**Verify visible changes:** with the dev server running, use the browser tests in `tests/e2e/` (see its README): `node tests/e2e/screenshots.mjs` for screenshots to look at, and `node tests/e2e/layout.test.mjs` for the writer's layout. Never start `chromium` directly, and never run two browser tests at once: `/tmp` is RAM on this laptop, and that crashed the session once (`~/Projects/_system/docs/decisions/0004-memory-safe-testing.md`).
+**Verify visible changes:** with the dev server running, use the browser tests in `tests/e2e/` (see its README): `node tests/e2e/screenshots.mjs` for screenshots to look at, and `node tests/e2e/layout.test.mjs` for the writer's layout. Never start `chromium` directly, and never run two browser tests at once: `/tmp` is RAM on this laptop, and that crashed the session once (`~/Projects/_system/docs/decisions/0004-memory-safe-testing.md`). For parallel work, use workers inside the one browser (`b.worker()`, decision 0005 there).
 
 ## Notes
 
