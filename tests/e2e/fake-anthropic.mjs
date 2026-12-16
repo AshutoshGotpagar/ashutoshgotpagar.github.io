@@ -11,7 +11,7 @@ let n = 0;
 const sse = (res, type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function stream(res, blocks, stopReason, inputTokens = 1200) {
+async function stream(res, blocks, stopReason, inputTokens = 1200, wordDelay = 15) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
 	sse(res, 'message_start', {
 		message: { id: `msg_${++n}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null,
@@ -23,7 +23,8 @@ async function stream(res, blocks, stopReason, inputTokens = 1200) {
 			sse(res, 'content_block_start', { index: i, content_block: { type: 'text', text: '' } });
 			for (const word of b.text.match(/\S+\s*/g)) {
 				sse(res, 'content_block_delta', { index: i, delta: { type: 'text_delta', text: word } });
-				await sleep(15);
+				if (res.destroyed) return; // the client stopped the reply
+				await sleep(wordDelay);
 			}
 		} else {
 			sse(res, 'content_block_start', { index: i, content_block: { type: 'tool_use', id: `toolu_${n}_${i}`, name: b.name, input: {} } });
@@ -69,6 +70,11 @@ createServer(async (req, res) => {
 	}
 	// Context grows with the conversation, like the real API; "LONG CONTEXT" pretends it's huge.
 	const input = lastText.includes('LONG CONTEXT') ? 60_000 : 1000 + Math.round(JSON.stringify(body.messages).length / 4);
+	// A slow reply, for stopping it, leaving the post or reloading while it streams.
+	if (lastText.includes('SLOW')) {
+		const words = Array.from({ length: 40 }, (_, k) => `word${k + 1}`).join(' ');
+		return stream(res, [text(`A slow reply: ${words} END.`)], 'end_turn', input, 150);
+	}
 	if (lastText.includes('<compact_request>')) {
 		return stream(res, [text('He moved his site to Astro over a weekend; the build takes 2 seconds. He applied the tightened opening and the title "Moving my site to Astro in a weekend". Open question: what the old build took.')], 'end_turn', input);
 	}

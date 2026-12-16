@@ -26,7 +26,8 @@ export interface Host {
 type CardStatus = 'open' | 'applied' | 'dismissed';
 type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus };
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
-type Item = { kind: 'user' | 'assistant' | 'note'; text: string } | Card | Compacted;
+type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
+type Item = Mine | { kind: 'assistant' | 'note'; text: string } | Card | Compacted;
 
 /** 41k, 950, 1.2M: token counts as people read them. */
 const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -114,7 +115,13 @@ export function createAssistant(host: Host) {
 
 	let items: Item[] = [];
 	let loadedFor: string | null = null;
-	let streaming: AbortController | null = null;
+	/** A reply is running on the server for the open post. */
+	let busy = false;
+	/** Our connection to that reply. Closing it doesn't stop Claude; stop() does. */
+	let following: AbortController | null = null;
+	/** Follow new content down only while he's at the bottom of the chat. */
+	let stick = true;
+	const jumpBtn = $<HTMLButtonElement>('claude-jump');
 	let ready: boolean | null = null;
 	let selection = '';
 
@@ -235,6 +242,7 @@ export function createAssistant(host: Host) {
 			items = body.display ?? [];
 			setUsage(body.cost ?? 0, body.context ?? 0);
 			renderAll();
+			if (body.busy) attach(slug);
 		} catch (err) {
 			host.toast((err as Error).message, true);
 		}
@@ -254,24 +262,87 @@ export function createAssistant(host: Host) {
 		compactBtn.hidden = !items.some((it) => it.kind === 'user');
 	}
 
+	/** Re-renders the whole chat. Keeps his reading position unless he was at the bottom. */
 	function renderAll() {
-		log.replaceChildren(...items.map(renderItem));
+		const keep = stick ? null : log.scrollTop;
+		const lastCompacted = items.findLastIndex((it) => it.kind === 'compacted');
+		const lastMine = items.findLastIndex((it) => it.kind === 'user');
+		log.replaceChildren(...items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine })));
+		if (busy) log.append(working);
 		intro.hidden = items.length > 0;
-		scrollDown();
+		if (keep === null) scrollDown(true);
+		else log.scrollTop = keep;
 	}
 
-	function scrollDown() {
-		log.scrollTop = log.scrollHeight;
+	function nearBottom() {
+		return log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+	}
+	log.addEventListener('scroll', () => {
+		stick = nearBottom();
+		if (stick) jumpBtn.hidden = true;
+	});
+	/** Scrolls to new content if he's following along (or `force`); otherwise offers "↓ New". */
+	function scrollDown(force = false) {
+		if (force || stick) {
+			log.scrollTop = log.scrollHeight;
+			stick = true;
+			jumpBtn.hidden = true;
+		} else {
+			jumpBtn.style.bottom = `${(log.parentElement!.querySelector('.composer') as HTMLElement).offsetHeight + 10}px`;
+			jumpBtn.hidden = false;
+		}
+	}
+	jumpBtn.addEventListener('click', () => scrollDown(true));
+
+	/** A quiet line at the bottom while Claude is still working, even after it starts writing. */
+	const working = document.createElement('div');
+	working.className = 'msg thinking';
+	function setWorking(text: string) {
+		working.textContent = text;
+		log.append(working); // always the last thing in the chat
 	}
 
-	function renderItem(it: Item): HTMLElement {
+	function renderItem(it: Item, index = -1, opts: { editable?: boolean; last?: boolean } = {}): HTMLElement {
 		if (it.kind === 'card') return renderCard(it);
 		if (it.kind === 'compacted') return renderCompacted(it);
+		if (it.kind === 'note') {
+			const el = document.createElement('div');
+			el.className = 'msg note';
+			el.textContent = it.text;
+			return el;
+		}
+		const turn = document.createElement('div');
+		turn.className = `turn ${it.kind === 'user' ? 'mine' : 'theirs'}`;
 		const el = document.createElement('div');
 		el.className = `msg ${it.kind}`;
 		if (it.kind === 'assistant') el.innerHTML = render(it.text);
 		else el.textContent = it.text;
-		return el;
+		const actions = document.createElement('div');
+		actions.className = 'msg-actions';
+		const action = (label: string, title: string, fn: () => void) => {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.textContent = label;
+			b.title = title;
+			b.addEventListener('click', fn);
+			actions.append(b);
+		};
+		if (it.kind === 'user' && index >= 0) {
+			if (opts.editable) action('Edit', 'Change this message and send it again', () => startEdit(turn, it, index));
+			if (opts.last) action('Retry', 'Send this message again', () => resend(index, it.message ?? it.text, it.message ? it.text : undefined, it.selection));
+			// After a stop or an error, Retry stays visible without hovering.
+			if (opts.last && items.at(-1)?.kind === 'note') {
+				turn.classList.add('last-mine');
+			}
+		}
+		action('Copy', it.kind === 'user' ? 'Copy this message' : 'Copy this reply as Markdown', () =>
+			navigator.clipboard.writeText(it.kind === 'user' ? (it.message ?? it.text) : it.text).then(
+				() => host.toast('Copied.'),
+				() => host.toast("Couldn't copy.", true),
+			),
+		);
+		turn.append(el, actions);
+		return turn;
 	}
 
 	/** A divider where the conversation was compacted; the summary opens below it. */
@@ -285,14 +356,6 @@ export function createAssistant(host: Host) {
 		body.className = 'compact-summary';
 		body.innerHTML = render(it.summary);
 		el.append(label, body);
-		return el;
-	}
-
-	/** A status line while Claude summarizes the conversation. */
-	function compactingLine() {
-		const el = document.createElement('div');
-		el.className = 'msg thinking';
-		el.textContent = 'Compacting the conversation…';
 		return el;
 	}
 
@@ -492,15 +555,18 @@ export function createAssistant(host: Host) {
 		selChip.hidden = true;
 	});
 
-	/** Sends a message; returns false (and says why) when it can't, so the caller keeps the text. */
-	async function send(message: string, label?: string): Promise<boolean> {
+	/**
+	 * Sends a message; returns false (and says why) when it can't, so the caller keeps the text.
+	 * With `rewindTo`, the conversation is first rewound to just before that message (edit, retry).
+	 */
+	async function send(message: string, label?: string, opts: { rewindTo?: number; selection?: string } = {}): Promise<boolean> {
 		const slug = host.slug();
 		if (!message.trim()) return false;
 		if (!slug) {
 			host.toast('Open or create a post first: each chat with Claude belongs to a post.', true);
 			return false;
 		}
-		if (streaming) {
+		if (busy) {
 			host.toast('Claude is still answering. Wait, or press Stop.', true);
 			return false;
 		}
@@ -509,38 +575,60 @@ export function createAssistant(host: Host) {
 			return false;
 		}
 		await load();
-		const userItem: Item = { kind: 'user', text: label || message };
-		items.push(userItem);
-		log.append(renderItem(userItem));
-		intro.hidden = true;
-
-		const thinking = document.createElement('div');
-		thinking.className = 'msg thinking';
-		thinking.textContent = 'Claude is thinking…';
-		log.append(thinking);
-		scrollDown();
-
-		streaming = new AbortController();
+		const sel = opts.rewindTo !== undefined ? opts.selection : selection;
+		if (opts.rewindTo !== undefined) items = items.slice(0, opts.rewindTo);
+		const mine: Mine = { kind: 'user', text: label || message, ...(label && label !== message ? { message } : {}), ...(sel ? { selection: sel } : {}) };
+		items.push(mine);
+		stick = true;
 		setBusy(true);
+		renderAll();
+		setWorking('Claude is thinking…');
+		const res = fetch(`/__writer/ai/chat?slug=${slug}`, {
+			method: 'POST',
+			body: JSON.stringify({ message, label, post: host.post(), selection: sel, rewindTo: opts.rewindTo }),
+		});
+		await follow(slug, res);
+		return true;
+	}
+
+	/** Edit or Retry: rewinds to just before his message at `index` and sends `message` in its place. */
+	function resend(index: number, message: string, label?: string, sel?: string) {
+		return send(message, label, { rewindTo: index, selection: sel });
+	}
+
+	/** Re-attaches to a reply that is still running (after opening the post again, or a reload). */
+	async function attach(slug: string) {
+		if (busy) return;
+		setBusy(true);
+		setWorking('Claude is still answering…');
+		await follow(slug, fetch(`/__writer/ai/stream?slug=${slug}`));
+	}
+
+	/** Renders a reply's events as they arrive. Leaving (another post) just stops watching. */
+	async function follow(slug: string, request: Promise<Response>) {
+		following?.abort();
+		const watching = (following = new AbortController());
 		let reply: { item: Item & { kind: 'assistant' }; el: HTMLElement } | null = null;
-		let compacting: HTMLElement | null = null;
 		let frame = 0;
 		const flush = () => {
 			frame = 0;
 			if (reply) reply.el.innerHTML = render(reply.item.text);
 			scrollDown();
 		};
+		const add = (it: Item, el: HTMLElement) => {
+			items.push(it);
+			log.insertBefore(el, working);
+			scrollDown();
+		};
 		try {
-			const res = await fetch(`/__writer/ai/chat?slug=${slug}`, {
-				method: 'POST',
-				body: JSON.stringify({ message, label, post: host.post(), selection }),
-				signal: streaming.signal,
-			});
+			const res = await request;
+			if (res.status === 204) return; // it finished before we got here
 			if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
 			const reader = res.body!.getReader();
+			watching.signal.addEventListener('abort', () => reader.cancel().catch(() => {}));
 			const decoder = new TextDecoder();
 			let buffer = '';
-			while (true) {
+			while (!watching.signal.aborted) {
 				const { done, value } = await reader.read();
 				if (done) break;
 				buffer += decoder.decode(value, { stream: true });
@@ -548,75 +636,149 @@ export function createAssistant(host: Host) {
 				while ((nl = buffer.indexOf('\n')) >= 0) {
 					const line = buffer.slice(0, nl).trim();
 					buffer = buffer.slice(nl + 1);
-					if (!line) continue;
+					if (!line || watching.signal.aborted) continue;
 					const event = JSON.parse(line);
-					thinking.remove();
 					if (event.t === 'text') {
 						if (!reply) {
 							const it = { kind: 'assistant' as const, text: '' };
-							items.push(it);
-							reply = { item: it, el: renderItem(it) };
-							log.append(reply.el);
+							const el = document.createElement('div');
+							el.className = 'msg assistant';
+							reply = { item: it, el };
+							add(it, el);
+							setWorking('Claude is still working…');
 						}
 						reply.item.text += event.text;
 						if (!frame) frame = requestAnimationFrame(flush);
 					} else if (event.t === 'card') {
 						if (frame) flush();
 						reply = null;
-						items.push(event.card);
-						log.append(renderCard(event.card));
-						scrollDown();
+						add(event.card, renderCard(event.card));
 					} else if (event.t === 'activity') {
 						if (frame) flush();
 						reply = null;
-						const note: Item = { kind: 'note', text: event.text };
-						items.push(note);
-						log.append(renderItem(note), thinking); // still working after reading
-						scrollDown();
+						add({ kind: 'note', text: event.text }, renderItem({ kind: 'note', text: event.text }));
 					} else if (event.t === 'error') {
 						if (event.setup) {
 							ready = false;
 							showSetup(event.message);
 						}
-						const note: Item = { kind: 'note', text: event.message };
-						items.push(note);
-						log.append(renderItem(note));
+						add({ kind: 'note', text: event.message }, renderItem({ kind: 'note', text: event.message }));
 					} else if (event.t === 'compacting') {
 						if (frame) flush();
 						reply = null;
-						compacting = compactingLine();
-						log.append(compacting);
-						scrollDown();
+						setWorking('Compacting the conversation…');
 					} else if (event.t === 'compacted') {
-						compacting?.remove();
-						compacting = null;
-						items.push(event.item);
-						log.append(renderCompacted(event.item));
-						scrollDown();
+						add(event.item, renderCompacted(event.item));
 					} else if (event.t === 'done') {
-						compacting?.remove();
 						setUsage(event.total, event.context ?? context);
 					}
 				}
 			}
 			if (frame) flush();
 		} catch (err) {
-			thinking.remove();
-			if ((err as Error).name !== 'AbortError') host.toast(`Claude: ${(err as Error).message}`, true);
-			else log.append(renderItem({ kind: 'note', text: 'Stopped.' }));
+			if (!watching.signal.aborted) host.toast(`Claude: ${(err as Error).message}`, true);
 		} finally {
-			streaming = null;
-			setBusy(false);
-			scrollDown();
+			if (following === watching) following = null;
+			// Still on this post: show the conversation exactly as the server saved it (this also adds
+			// Edit, Retry and Copy). On another post, that post's own state was loaded instead.
+			// Busy until then, so nothing can be clicked on a chat that is about to be re-rendered.
+			if (!watching.signal.aborted && host.slug() === slug) {
+				await resync(slug, true);
+			}
 		}
-		return true;
 	}
 
-	function setBusy(busy: boolean) {
-		sendBtn.hidden = busy;
-		stopBtn.hidden = !busy;
-		pane.classList.toggle('busy', busy);
-		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = busy;
+	/** Reloads the saved conversation without jumping the scroll position. `finished`: a reply just ended. */
+	async function resync(slug: string, finished = false) {
+		try {
+			const body = await (await fetch(`/__writer/ai/thread?slug=${slug}`)).json();
+			if (host.slug() !== slug) return;
+			if (finished) setBusy(false);
+			items = body.display ?? [];
+			setUsage(body.cost ?? total, body.context ?? context);
+			renderAll();
+			if (body.busy) attach(slug);
+		} catch {
+			if (finished) setBusy(false);
+			renderAll();
+		}
+	}
+
+	/** Stops the reply on the server; the stream then ends with "Stopped." */
+	function stop() {
+		const slug = host.slug();
+		if (slug && busy) fetch(`/__writer/ai/stop?slug=${slug}`, { method: 'POST' });
+	}
+
+	/** Edit in place: the bubble becomes a text box; sending rewinds to just before it. */
+	async function startEdit(turn: HTMLElement, it: Mine, index: number) {
+		if (busy) return;
+		const later = items.slice(index + 1).filter((x) => x.kind === 'user').length;
+		const box = document.createElement('div');
+		box.className = 'edit-box';
+		const ta = document.createElement('textarea');
+		ta.value = it.message ?? it.text;
+		const note = document.createElement('div');
+		note.className = 'edit-note';
+		note.textContent = later
+			? `Sending removes everything after this message: ${later} more of your message${later === 1 ? '' : 's'} and Claude's replies. Claude forgets them too.`
+			: "Sending replaces Claude's reply to this message.";
+		const row = document.createElement('div');
+		row.className = 'edit-actions';
+		const cancel = document.createElement('button');
+		cancel.type = 'button';
+		cancel.className = 'small quiet';
+		cancel.textContent = 'Cancel';
+		const save = document.createElement('button');
+		save.type = 'button';
+		save.className = 'small primary';
+		save.textContent = 'Send';
+		row.append(cancel, save);
+		box.append(ta, note, row);
+		const original = [...turn.children];
+		turn.replaceChildren(box);
+		ta.focus();
+		ta.setSelectionRange(ta.value.length, ta.value.length);
+		const close = () => turn.replaceChildren(...original);
+		const submit = async () => {
+			const text = ta.value.trim();
+			if (!text) return;
+			if (
+				later &&
+				!(await confirmDialog({
+					title: 'Edit this message?',
+					body: [
+						`Everything after it is removed: ${later} more of your messages, Claude's replies and their cards. Claude forgets them too.`,
+						'Cards you already applied stay in your post.',
+					],
+					confirm: 'Edit and send',
+				}))
+			)
+				return;
+			const sameAsChip = it.message !== undefined && text === it.message.trim();
+			await resend(index, text, sameAsChip ? it.text : undefined, it.selection);
+		};
+		cancel.addEventListener('click', close);
+		save.addEventListener('click', submit);
+		ta.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+				e.preventDefault();
+				submit();
+			}
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				close();
+			}
+		});
+	}
+
+	function setBusy(on: boolean) {
+		busy = on;
+		sendBtn.hidden = on;
+		stopBtn.hidden = !on;
+		pane.classList.toggle('busy', on);
+		if (!on) working.remove();
+		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = on;
 	}
 
 	form.addEventListener('submit', async (e) => {
@@ -641,7 +803,7 @@ export function createAssistant(host: Host) {
 		input.disabled = !open;
 		input.placeholder = open ? placeholder : 'Open or create a post to talk to Claude about it.';
 		sendBtn.disabled = !open;
-		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = !open || !!streaming;
+		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = !open || busy;
 	}
 	syncEnabled();
 	/** The message box grows with its text, up to the CSS max-height. */
@@ -655,13 +817,13 @@ export function createAssistant(host: Host) {
 			e.preventDefault();
 			form.requestSubmit();
 		}
-		if (e.key === 'Escape' && streaming) streaming.abort();
+		if (e.key === 'Escape' && busy) stop();
 	});
-	stopBtn.addEventListener('click', () => streaming?.abort());
+	stopBtn.addEventListener('click', stop);
 
 	$('claude-new').addEventListener('click', async () => {
 		const slug = host.slug();
-		if (!slug || streaming) return;
+		if (!slug || busy) return;
 		if (
 			items.length &&
 			!(await confirmDialog({
@@ -680,28 +842,20 @@ export function createAssistant(host: Host) {
 	// Compact: like Claude's /compact. Summarizes the conversation so each new message re-reads less.
 	compactBtn.addEventListener('click', async () => {
 		const slug = host.slug();
-		if (!slug || streaming) return;
-		streaming = new AbortController();
+		if (!slug || busy) return;
 		setBusy(true);
-		const line = compactingLine();
-		log.append(line);
-		scrollDown();
+		setWorking('Compacting the conversation…');
+		scrollDown(true);
 		try {
-			const res = await fetch(`/__writer/ai/compact?slug=${slug}`, { method: 'POST', signal: streaming.signal });
+			const res = await fetch(`/__writer/ai/compact?slug=${slug}`, { method: 'POST' });
 			const body = await res.json();
 			if (!res.ok) throw new Error(body.error ?? res.statusText);
-			if (host.slug() === slug && body.item) {
-				items.push(body.item);
-				log.append(renderCompacted(body.item));
-			}
 			setUsage(body.total ?? total, body.context ?? context);
 		} catch (err) {
-			if ((err as Error).name !== 'AbortError') host.toast(`Couldn't compact: ${(err as Error).message}`, true);
+			host.toast(`Couldn't compact: ${(err as Error).message}`, true);
 		} finally {
-			line.remove();
-			streaming = null;
 			setBusy(false);
-			scrollDown();
+			if (host.slug() === slug) await resync(slug);
 		}
 	});
 
@@ -732,7 +886,11 @@ export function createAssistant(host: Host) {
 		inlineConfig,
 		/** Called when another post is opened. */
 		postChanged() {
-			streaming?.abort();
+			// Stop watching the old post's reply; it keeps running and is there when he comes back.
+			following?.abort();
+			following = null;
+			setBusy(false);
+			stick = true;
 			syncEnabled();
 			loadedFor = null;
 			items = [];

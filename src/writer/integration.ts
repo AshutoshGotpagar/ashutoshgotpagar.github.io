@@ -133,8 +133,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, await ai.status());
 
 		case 'GET /ai/thread': {
-			const { display, cost, context } = await ai.thread(slug());
-			return send(res, 200, { display, cost, context: context ?? 0 });
+			const s = slug();
+			const { display, cost, context } = await ai.thread(s);
+			// Snapshots are for the server's rewinds; the page doesn't need them.
+			const shown = display.map((d) => (d.kind === 'user' ? { ...d, before: undefined } : d));
+			return send(res, 200, { display: shown, cost, context: context ?? 0, busy: ai.isBusy(s) });
 		}
 
 		case 'POST /ai/compact':
@@ -173,23 +176,27 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			}
 		}
 
+		// A reply runs on its own: closing this connection (another post, a reload) doesn't stop it.
 		case 'POST /ai/chat': {
 			const body = JSON.parse((await readBody(req)).toString('utf8'));
-			const signal = abortOnClose(res);
-			const emit = (event: ChatEvent) => {
-				if (!res.headersSent) {
-					res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
-				}
-				if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
-			};
-			await ai.chat(
-				slug(),
-				{ message: String(body.message ?? ''), label: body.label ? String(body.label) : undefined, post: body.post ?? { title: '', description: '', body: '' }, selection: body.selection },
-				emit,
-				signal,
-			);
-			return res.end();
+			const s = slug();
+			ai.start(s, {
+				message: String(body.message ?? ''),
+				label: body.label ? String(body.label) : undefined,
+				post: body.post ?? { title: '', description: '', body: '' },
+				selection: body.selection,
+				rewindTo: Number.isInteger(body.rewindTo) ? body.rewindTo : undefined,
+			});
+			return follow(res, ai, s);
 		}
+
+		// Re-attach to a reply in progress: everything so far, then the rest. 204 when none is running.
+		case 'GET /ai/stream':
+			return follow(res, ai, slug());
+
+		case 'POST /ai/stop':
+			ai.stop(slug());
+			return send(res, 200, { ok: true });
 
 		default:
 			throw new HttpError(404, `Unknown writer route: ${route}`);
@@ -234,6 +241,25 @@ async function publish(slug: string, posts: Posts, root: string) {
 }
 
 /** Aborts when the browser goes away (Stop button, closed tab), so Claude stops generating. */
+/** Streams a reply's events as NDJSON until it's done, or until the page goes away. */
+function follow(res: ServerResponse, ai: Assistant, slug: string) {
+	let unsubscribe: (() => void) | null = null;
+	unsubscribe = ai.subscribe(slug, (event: ChatEvent) => {
+		if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+		if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
+		if (event.t === 'done') {
+			unsubscribe?.();
+			res.end();
+		}
+	});
+	if (!unsubscribe) {
+		res.writeHead(204);
+		return res.end();
+	}
+	if (res.writableEnded) unsubscribe(); // it finished while replaying
+	res.on('close', () => unsubscribe?.());
+}
+
 function abortOnClose(res: ServerResponse) {
 	const controller = new AbortController();
 	res.on('close', () => {

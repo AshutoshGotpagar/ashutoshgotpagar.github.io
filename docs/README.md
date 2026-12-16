@@ -25,3 +25,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0009](decisions/0009-assistant-reads-my-notes.md) | Let the writing assistant read my setup notes | Accepted. Amended by 0010 |
 | [0010](decisions/0010-assistant-web-search.md) | Let the writing assistant search the web | Accepted |
 | [0011](decisions/0011-compact-long-chats.md) | Compact long chats the way Claude Code does, and show the context size | Accepted |
+| [0012](decisions/0012-replies-survive-and-rewind.md) | Replies run on their own, and messages can be edited by branching the session | Accepted |

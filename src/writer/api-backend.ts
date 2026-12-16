@@ -124,6 +124,18 @@ export class ApiBackend implements Backend {
 		}
 	}
 
+	checkpoint(state: BackendState) {
+		return { length: state.messages?.length ?? 0 };
+	}
+
+	/** History is append-only, so a rewind keeps the prefix up to the checkpoint: a valid branch. */
+	rewind(state: BackendState, checkpoint: unknown) {
+		const length = (checkpoint as { length?: number })?.length;
+		if (typeof length !== 'number' || length > (state.messages?.length ?? 0)) return false;
+		state.messages = (state.messages ?? []).slice(0, length);
+		return true;
+	}
+
 	/**
 	 * The API has no /compact here, so ask for the summary inside the conversation (same system
 	 * and tools, so it reads from the prompt cache), then start the history over. The assistant

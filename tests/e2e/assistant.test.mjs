@@ -59,7 +59,7 @@ const ok = (cond, label) => {
 	if (!cond) fails++;
 	console.log(`${cond ? 'PASS' : 'FAIL'}  ${label}`);
 };
-const busyDone = () => waitFor(`!document.getElementById('claude').classList.contains('busy')`, 'reply finished');
+const busyDone = (ms) => waitFor(`!document.getElementById('claude').classList.contains('busy')`, 'reply finished', ms);
 
 await navigate(page, `${BASE}/write?post=ai-test-post`);
 await js(`localStorage.clear()`); // start from the default layout every run
@@ -193,6 +193,88 @@ await navigate(page, `${BASE}/write?post=ai-test-post`);
 await sleep(2500);
 ok((await js(`document.querySelectorAll('#claude-log details.compacted').length`)) === 2, 'compactions are still shown after a reload');
 await shot('c7-compacted');
+
+// Helpers for the reply-handling checks below
+const say = (t) => js(`(() => { const i = document.getElementById('claude-input'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+const lastSent = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body.messages;
+const textOf = (m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join(''));
+const replyDone = (marker) => waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes(${JSON.stringify(marker)}))`, `reply with ${marker}`, 20000);
+const openOther = () => js(`[...document.querySelectorAll('#pending-list a')].find(a => !a.href.includes('ai-test-post')).click()`);
+const openTest = () => js(`[...document.querySelectorAll('#pending-list a, #published-list a')].find(a => a.href.includes('ai-test-post')).click()`);
+const notes = () => js(`[...document.querySelectorAll('#claude-log .msg.note')].map(n => n.textContent)`);
+
+// 12. Leaving the post mid-reply doesn't stop it; coming back shows it still answering, then finished
+await say('SLOW one, then I leave');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('word2'))`, 'slow reply started');
+ok((await js(`document.querySelector('#claude-log > :last-child').classList.contains('thinking')`)), 'a working line stays at the bottom after the first words');
+await openOther();
+await sleep(1500);
+await openTest();
+await sleep(1200);
+ok(await js(`document.getElementById('claude').classList.contains('busy') && document.querySelector('#claude-log .msg.thinking')?.textContent.includes('still')`), 'back on the post, the reply is still running');
+await replyDone('END.');
+await busyDone();
+ok(!(await notes()).includes('Stopped.'), 'switching posts did not stop the reply');
+
+// 13. A reload mid-reply re-attaches too
+await say('SLOW two, then I reload');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('word2') && !e.textContent.includes('END'))`, 'second slow reply started');
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+await replyDone('END.');
+await busyDone();
+ok(!(await notes()).includes('Stopped.'), 'a reload did not stop the reply, and the panel picked it up again');
+
+// 14. Scrolling up while it streams: no jumping, and "↓ New" brings him back
+await say('SLOW three, I scroll up');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('word2') && !e.textContent.includes('END'))`, 'third slow reply started');
+await js(`(() => { const l = document.getElementById('claude-log'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); })()`);
+await sleep(1200);
+ok((await js(`document.getElementById('claude-log').scrollTop`)) < 50, 'the chat stays where he scrolled to while the reply streams');
+ok(await js(`!document.getElementById('claude-jump').hidden`), '"↓ New" appears');
+await click('#claude-jump');
+await sleep(200);
+ok(await js(`(() => { const l = document.getElementById('claude-log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 48; })()`), '"↓ New" scrolls to the latest');
+await replyDone('END.');
+await busyDone();
+
+// 15. Stop, then Retry: the stopped message is sent again, not duplicated
+await say('SLOW four, stop me');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('word2') && !e.textContent.includes('END'))`, 'fourth slow reply started');
+await click('#claude-stop');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.note')].some(n => n.textContent === 'Stopped.')`, 'stopped note', 10000);
+await busyDone();
+const retry = await js(`(() => { const t = [...document.querySelectorAll('#claude-log .turn.mine')].at(-1); const b = [...t.querySelectorAll('.msg-actions button')].find(b => b.textContent === 'Retry'); return !!b && getComputedStyle(t.querySelector('.msg-actions')).opacity === '1'; })()`);
+ok(retry, 'after a stop, Retry shows on the stopped message without hovering');
+await js(`[...[...document.querySelectorAll('#claude-log .turn.mine')].at(-1).querySelectorAll('.msg-actions button')].find(b => b.textContent === 'Retry').click()`);
+await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'retry started');
+await busyDone(20000);
+const afterRetry = lastSent();
+ok(afterRetry.filter((m) => m.role === 'user' && textOf(m).includes('SLOW four, stop me')).length === 1, 'the retried message reached Claude once, not twice');
+ok((await js(`[...document.querySelectorAll('#claude-log .msg.user')].filter(e => e.textContent.includes('SLOW four')).length`)) === 1 && !(await notes()).includes('Stopped.'), 'the panel shows the message once, without the stopped reply');
+
+// 16. Copy is offered on replies
+ok(await js(`[...document.querySelectorAll('#claude-log .turn.theirs .msg-actions button')].some(b => b.textContent === 'Copy')`), 'replies have a Copy button');
+
+// 17. Edit an earlier message (the first since the last compaction): confirm, then everything after it goes
+const firstMine = await js(`(() => { const items = [...document.querySelectorAll('#claude-log > *')]; const lastC = items.findLastIndex(e => e.matches('details.compacted')); return items.slice(lastC + 1).filter(e => e.matches('.turn.mine')).length; })()`);
+ok(firstMine >= 2, `several messages since the last compaction (${firstMine})`);
+ok(await js(`(() => { const t = [...document.querySelectorAll('#claude-log details.compacted')]; const before = t.length ? [...document.querySelectorAll('#claude-log > *')].slice(0, [...document.querySelectorAll('#claude-log > *')].indexOf(t.at(-1))) : []; return before.filter(e => e.matches('.turn.mine')).every(e => ![...e.querySelectorAll('button')].some(b => b.textContent === 'Edit')); })()`), 'messages from before a compaction have no Edit');
+await js(`(() => { const items = [...document.querySelectorAll('#claude-log > *')]; const lastC = items.findLastIndex(e => e.matches('details.compacted')); const t = items.slice(lastC + 1).find(e => e.matches('.turn.mine')); [...t.querySelectorAll('.msg-actions button')].find(b => b.textContent === 'Edit').click(); })()`);
+ok(await js(`!!document.querySelector('#claude-log .edit-box textarea')`), 'Edit opens the message in a text box');
+await js(`(() => { const ta = document.querySelector('#claude-log .edit-box textarea'); ta.value = 'EDITED: what is the strongest section?'; ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`document.getElementById('confirm-dialog').open`, 'edit confirmation');
+ok((await js(`document.getElementById('confirm-body').textContent`)).includes('removed'), 'editing an earlier message asks first, saying what is removed');
+await click('#confirm-ok');
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.user')].some(e => e.textContent.startsWith('EDITED'))`, 'edited message shown');
+await busyDone();
+ok((await js(`[...document.querySelectorAll('#claude-log .msg.user')].map(e => e.textContent)`)).at(-1).startsWith('EDITED') && !(await js(`document.getElementById('claude-log').textContent`)).includes('SLOW'), 'the edited message replaces it, and the later messages are gone');
+const afterEdit = lastSent();
+ok(textOf(afterEdit.at(-1)).includes('EDITED') && !afterEdit.some((m) => textOf(m).includes('SLOW')), 'Claude is sent the edited message without the removed branch');
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+ok(!(await js(`document.getElementById('claude-log').textContent`)).includes('SLOW'), 'the rewind is saved: a reload shows the edited conversation');
+await shot('c8-edited');
 
 console.log(`${fails} failed; page errors:`, JSON.stringify(errors));
 await b.close();

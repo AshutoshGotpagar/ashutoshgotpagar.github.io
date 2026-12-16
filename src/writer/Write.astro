@@ -106,6 +106,7 @@ import { Font } from 'astro:assets';
 				</div>
 
 				<div id="claude-log" class="log" aria-live="polite"></div>
+				<button id="claude-jump" class="jump small" hidden>↓ New</button>
 				<div id="claude-intro" class="intro">
 					<p><strong>Claude is your editor, not your ghostwriter.</strong> It reads the whole post and suggests changes as cards. Nothing changes until you apply one.</p>
 					<ul>
@@ -837,6 +838,7 @@ import { Font } from 'astro:assets';
 
 			/* ---------- Claude panel ---------- */
 			.claude {
+				position: relative;
 				flex: 1;
 				min-height: 0;
 				display: flex;
@@ -883,6 +885,95 @@ import { Font } from 'astro:assets';
 			.msg {
 				line-height: 1.6;
 				overflow-wrap: anywhere;
+			}
+			/* A message plus its actions (Edit, Retry, Copy), which show on hover or keyboard focus */
+			.turn {
+				position: relative;
+				display: flex;
+				flex-direction: column;
+			}
+			.turn.mine {
+				align-items: flex-end;
+			}
+			/* Floats over the message's top corner, so it takes no space until needed */
+			.msg-actions {
+				position: absolute;
+				top: -0.95em;
+				right: 0.3em;
+				z-index: 1;
+				display: flex;
+				gap: 0.1em;
+				padding: 0.1em;
+				border: 1px solid var(--line);
+				border-radius: 7px;
+				background: var(--surface);
+				box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.12s;
+			}
+			.turn:hover .msg-actions,
+			.turn:focus-within .msg-actions,
+			.turn.last-mine .msg-actions {
+				pointer-events: auto;
+			}
+			.turn:hover .msg-actions,
+			.turn:focus-within .msg-actions,
+			.turn.last-mine .msg-actions {
+				opacity: 1;
+			}
+			.claude.busy .msg-actions {
+				display: none;
+			}
+			.msg-actions button {
+				border: none;
+				background: none;
+				padding: 0.15em 0.45em;
+				font-size: 0.8em;
+				color: var(--muted);
+				border-radius: 5px;
+			}
+			.msg-actions button:hover {
+				color: var(--text);
+				background: var(--hover);
+			}
+			/* Editing one of his messages in place */
+			.edit-box {
+				align-self: stretch;
+				display: flex;
+				flex-direction: column;
+				gap: 0.45em;
+			}
+			.edit-box textarea {
+				width: 100%;
+				min-height: 4.5em;
+				max-height: 40vh;
+				padding: 0.55em 0.7em;
+				border: 1px solid var(--ring);
+				border-radius: 10px;
+				background: var(--surface);
+				color: var(--text);
+				font: inherit;
+				line-height: 1.5;
+				resize: vertical;
+			}
+			.edit-box .edit-note {
+				font-size: 0.8em;
+				color: var(--muted);
+			}
+			.edit-box .edit-actions {
+				display: flex;
+				justify-content: flex-end;
+				gap: 0.4em;
+			}
+			/* Shown when a reply streams in while he's reading further up */
+			.claude .jump {
+				position: absolute;
+				left: 50%;
+				transform: translateX(-50%);
+				z-index: 2;
+				border-radius: 999px;
+				box-shadow: var(--shadow);
 			}
 			.msg.user {
 				align-self: flex-end;

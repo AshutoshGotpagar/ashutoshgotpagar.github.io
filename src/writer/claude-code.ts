@@ -115,7 +115,7 @@ The blog is public. Never put private details into a suggestion: email addresses
 	}
 
 	/** Arguments shared by chat turns and compaction, so both hit the same prompt cache. */
-	private chatArgs(session: string, resuming: boolean, parts: SystemParts) {
+	private chatArgs(session: string, resuming: boolean, parts: SystemParts, forkAt?: string) {
 		const mcp = {
 			mcpServers: {
 				writer: {
@@ -145,13 +145,34 @@ The blog is public. Never put private details into a suggestion: email addresses
 			'--allowedTools', ...TOOLS.map((t) => MCP_PREFIX + t.name), 'WebSearch', ...WEB_SITES.map((d) => `WebFetch(domain:${d})`),
 			'--system-prompt', join(parts),
 			...(resuming ? ['--resume', session] : ['--session-id', session]),
+			// A rewind: continue from that message in a new session, leaving the old branch behind.
+			...(resuming && forkAt ? ['--resume-session-at', forkAt, '--fork-session'] : []),
 		];
+	}
+
+	checkpoint(state: BackendState) {
+		return state.sessionId ? { sessionId: state.sessionId, at: state.lastUuid } : { fresh: true };
+	}
+
+	rewind(state: BackendState, checkpoint: unknown) {
+		const cp = checkpoint as { fresh?: boolean; sessionId?: string; at?: string };
+		if (cp?.fresh) {
+			state.sessionId = undefined;
+			state.lastUuid = undefined;
+			state.forkAt = undefined;
+			return true;
+		}
+		if (!cp?.sessionId || !cp.at) return false;
+		state.sessionId = cp.sessionId;
+		state.lastUuid = cp.at;
+		state.forkAt = cp.at;
+		return true;
 	}
 
 	async turn(state: BackendState, parts: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal) {
 		const resuming = !!state.sessionId;
 		const session = state.sessionId ?? randomUUID();
-		const args = [...this.chatArgs(session, resuming, parts), ...NO_COMMANDS];
+		const args = [...this.chatArgs(session, resuming, parts, state.forkAt), ...NO_COMMANDS];
 		let context = 0;
 		const seen = new Set<string>();
 		const reads = new Map<string, string>(); // tool call id -> panel line, shown once its result arrives
@@ -160,6 +181,7 @@ The blog is public. Never put private details into a suggestion: email addresses
 				const delta = textDelta(event);
 				if (delta) hooks.text(delta);
 				if (event.type === 'assistant') {
+					if (event.uuid) state.lastUuid = event.uuid;
 					const u = event.message?.usage;
 					if (u) {
 						context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
@@ -181,8 +203,12 @@ The blog is public. Never put private details into a suggestion: email addresses
 						hooks.activity(block.is_error ? `${line} (blocked)` : line);
 					}
 				}
-				// Keep the session as soon as it exists, so a stopped reply can still be resumed.
-				if ((event.type === 'system' || event.type === 'result') && event.session_id) state.sessionId = event.session_id;
+				// Keep the session as soon as it exists, so a stopped reply can still be resumed. After a
+				// fork this is the new session's id.
+				if ((event.type === 'system' || event.type === 'result') && event.session_id) {
+					state.sessionId = event.session_id;
+					state.forkAt = undefined;
+				}
 			}
 		} catch (err) {
 			if (resuming && /no conversation found|session.*not found/i.test((err as Error).message)) {
@@ -220,6 +246,8 @@ The blog is public. Never put private details into a suggestion: email addresses
 			throw err;
 		}
 		if (!meta.post_tokens) throw new AiError('Claude Code did not compact the conversation.');
+		// Branching right after a compaction isn't supported; editing the next message replays a recap.
+		state.lastUuid = undefined;
 		// post_tokens counts only the compacted conversation. Every call also sends the system prompt
 		// and tools: measured when the session started, or about 6.5k for sessions older than that.
 		const fixed = state.fixed ?? FIXED_ESTIMATE;

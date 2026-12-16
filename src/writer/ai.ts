@@ -12,8 +12,19 @@ import path from 'node:path';
 import { HttpError, type Posts } from './posts';
 
 export type CardStatus = 'open' | 'applied' | 'dismissed';
+/** Where the conversation stood just before one of his messages, so it can be rewound there. */
+export interface Snapshot {
+	/** The backend's own marker (a session and message, or a history length). */
+	checkpoint?: unknown;
+	postHash: string;
+	reported: Record<string, CardStatus>;
+	carry?: string;
+	context?: number;
+}
+
 export type DisplayItem =
-	| { kind: 'user'; text: string }
+	/** `text` is what the panel shows (a chip's label); `message` is what was sent, when it differs. */
+	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot }
 	| { kind: 'assistant'; text: string }
 	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus }
 	| { kind: 'note'; text: string }
@@ -35,6 +46,10 @@ export interface BackendState {
 	sessionId?: string;
 	/** Tokens sent with every call whatever the conversation: system prompt and tools. */
 	fixed?: number;
+	/** Claude Code: the last assistant message so far, where a later rewind can branch from. */
+	lastUuid?: string;
+	/** Claude Code: branch the session at this message on the next turn (after a rewind). */
+	forkAt?: string;
 }
 
 interface Thread {
@@ -49,6 +64,8 @@ interface Thread {
 	context?: number;
 	/** A summary to put in front of the next message, when the backend couldn't keep it itself. */
 	carry?: string;
+	/** After a rewind the backend couldn't branch: start fresh, replaying the conversation as text. */
+	recapNext?: boolean;
 }
 
 export interface SystemParts {
@@ -83,6 +100,10 @@ export interface Backend {
 	inline(system: SystemParts, prompt: string, signal: AbortSignal): AsyncGenerator<string>;
 	/** Runs one chat turn, including any tool calls. */
 	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal): Promise<TurnResult>;
+	/** A marker for where the conversation stands now, to rewind to later. */
+	checkpoint(state: BackendState): unknown;
+	/** Branches the conversation from a checkpoint. False when it can't (the caller replays a recap). */
+	rewind(state: BackendState, checkpoint: unknown): boolean;
 	/** Summarizes the conversation so far, so it continues from the summary with a smaller context. */
 	compact(state: BackendState, system: SystemParts, focus: string, context: number, signal: AbortSignal): Promise<Compaction>;
 }
@@ -244,6 +265,21 @@ export function validInput(name: string, input: any): string | null {
 
 // ---------- assistant ----------
 
+export interface ChatInput {
+	message: string;
+	label?: string;
+	post: PostSnapshot;
+	selection?: string;
+	/** Edit or retry: rewind to just before the message at this display index first. */
+	rewindTo?: number;
+}
+
+export interface Run {
+	events: ChatEvent[];
+	listeners: Set<(e: ChatEvent) => void>;
+	controller: AbortController;
+}
+
 export interface PostSnapshot {
 	title: string;
 	description: string;
@@ -253,6 +289,8 @@ export interface PostSnapshot {
 export class Assistant {
 	private dir: string;
 	private busy = new Set<string>();
+	/** Replies in progress. They run whether or not a page is watching; only stop() ends one early. */
+	private runs = new Map<string, Run>();
 
 	constructor(
 		private root: string,
@@ -340,95 +378,181 @@ export class Assistant {
 		await this.save(slug, thread);
 	}
 
+	/**
+	 * Starts a reply that keeps running if the page goes away (another post, a reload). Pages
+	 * follow it with subscribe(); stop() ends it. `rewindTo` first rewinds the conversation to
+	 * just before that message (edit or retry).
+	 */
+	start(slug: string, input: ChatInput): Run {
+		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
+		const run: Run = { events: [], listeners: new Set(), controller: new AbortController() };
+		this.runs.set(slug, run);
+		const emit = (e: ChatEvent) => {
+			run.events.push(e);
+			for (const listener of run.listeners) listener(e);
+			if (e.t === 'done') this.runs.delete(slug);
+		};
+		this.chat(slug, input, emit, run.controller.signal).catch((err) => {
+			emit({ t: 'error', message: describe(err).message });
+			emit({ t: 'done', cost: 0, total: 0, context: 0 });
+		});
+		return run;
+	}
+
+	/** Follows a reply in progress: everything so far, then what comes next. Null when none is running. */
+	subscribe(slug: string, listener: (e: ChatEvent) => void): (() => void) | null {
+		const run = this.runs.get(slug);
+		if (!run) return null;
+		for (const e of run.events) listener(e);
+		run.listeners.add(listener);
+		return () => run.listeners.delete(listener);
+	}
+
+	stop(slug: string) {
+		this.runs.get(slug)?.controller.abort();
+	}
+
+	isBusy(slug: string) {
+		return this.busy.has(slug);
+	}
+
 	/** One chat turn: streams Claude's reply and cards to `emit`. */
-	async chat(
-		slug: string,
-		input: { message: string; label?: string; post: PostSnapshot; selection?: string },
-		emit: (e: ChatEvent) => void,
-		signal: AbortSignal,
-	) {
+	private async chat(slug: string, input: ChatInput, emit: (e: ChatEvent) => void, signal: AbortSignal) {
 		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
 		this.busy.add(slug);
-		const thread = await this.thread(slug);
-		if (thread.backend !== this.backend.name) {
-			// Switched between the API and Claude Code: start a fresh conversation underneath.
-			thread.backend = this.backend.name;
-			thread.state = {};
-			thread.postHash = '';
-		}
-		const reportedBefore = { ...thread.reported };
-		const carryBefore = thread.carry;
 		let cost = 0;
-		let ok = false;
+		const thread = await this.thread(slug).catch((err) => {
+			this.busy.delete(slug);
+			throw err;
+		});
 		try {
-			const prompt = this.userTurn(thread, input);
-			thread.display.push({ kind: 'user', text: input.label || input.message });
-			await this.save(slug, thread);
-
-			let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
-			const hooks: TurnHooks = {
-				text: (delta) => {
-					if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
-					text.text += delta;
-					emit({ t: 'text', text: delta });
-				},
-				card: (id, tool, toolInput) => {
-					text = null; // text after a card starts a new paragraph in the panel
-					if (validInput(tool, toolInput)) return; // Claude was told the input was invalid
-					const card = { kind: 'card' as const, id, tool, input: toolInput as Record<string, any>, status: 'open' as const };
-					thread.display.push(card);
-					emit({ t: 'card', card });
-				},
-				activity: (line) => {
-					text = null;
-					thread.display.push({ kind: 'note', text: line });
-					emit({ t: 'activity', text: line });
-				},
-			};
-			const system = await this.chatSystem(slug);
-			let result: TurnResult;
-			try {
-				result = await this.backend.turn(thread.state, system, prompt, hooks, signal);
-			} catch (err) {
-				if (!(err instanceof SessionLost)) throw err;
-				// Start a new session that carries the conversation so far, so nothing is lost.
+			if (thread.backend !== this.backend.name) {
+				// Switched between the API and Claude Code: start a fresh conversation underneath.
+				thread.backend = this.backend.name;
+				thread.state = {};
 				thread.postHash = '';
-				thread.carry = undefined;
-				const fresh = `${this.recap(thread)}\n\n${this.userTurn(thread, input)}`;
-				result = await this.backend.turn(thread.state, system, fresh, hooks, signal);
+				thread.recapNext = thread.display.length > 0;
 			}
-			cost += result.cost;
-			thread.context = result.context;
-			ok = true;
-		} catch (err) {
-			// Claude may not have seen this turn, so send the post and card feedback again next time.
-			thread.postHash = '';
-			thread.reported = reportedBefore;
-			thread.carry = carryBefore;
-			if (signal.aborted) thread.display.push({ kind: 'note', text: 'Stopped.' });
-			else {
-				const { message, setup } = describe(err);
+			if (input.rewindTo !== undefined) this.rewind(thread, input.rewindTo);
+
+			// Where things stand before this message, so it can be edited or retried later.
+			const before: Snapshot = {
+				checkpoint: thread.recapNext ? undefined : this.backend.checkpoint(thread.state),
+				postHash: thread.postHash,
+				reported: { ...thread.reported },
+				carry: thread.carry,
+				context: thread.context,
+			};
+			let ok = false;
+			try {
+				const recap = thread.recapNext ? `${this.recap(thread.display)}\n\n` : '';
+				if (thread.recapNext) {
+					thread.state = {};
+					thread.postHash = '';
+					before.postHash = '';
+				}
+				const prompt = recap + this.userTurn(thread, input);
+				thread.recapNext = false;
+				thread.display.push({
+					kind: 'user',
+					text: input.label || input.message,
+					...(input.label && input.label !== input.message ? { message: input.message } : {}),
+					...(input.selection?.trim() ? { selection: input.selection } : {}),
+					before,
+				});
+				await this.save(slug, thread);
+
+				let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
+				const hooks: TurnHooks = {
+					text: (delta) => {
+						if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
+						text.text += delta;
+						emit({ t: 'text', text: delta });
+					},
+					card: (id, tool, toolInput) => {
+						text = null; // text after a card starts a new paragraph in the panel
+						if (validInput(tool, toolInput)) return; // Claude was told the input was invalid
+						const card = { kind: 'card' as const, id, tool, input: toolInput as Record<string, any>, status: 'open' as const };
+						thread.display.push(card);
+						emit({ t: 'card', card });
+					},
+					activity: (line) => {
+						text = null;
+						thread.display.push({ kind: 'note', text: line });
+						emit({ t: 'activity', text: line });
+					},
+				};
+				const system = await this.chatSystem(slug);
+				let result: TurnResult;
+				try {
+					result = await this.backend.turn(thread.state, system, prompt, hooks, signal);
+				} catch (err) {
+					if (!(err instanceof SessionLost)) throw err;
+					// Start a new session that carries the conversation so far, so nothing is lost.
+					thread.postHash = '';
+					thread.carry = undefined;
+					const fresh = `${this.recap(thread.display.slice(0, -1))}\n\n${this.userTurn(thread, input)}`;
+					result = await this.backend.turn(thread.state, system, fresh, hooks, signal);
+				}
+				cost += result.cost;
+				thread.context = result.context;
+				ok = true;
+			} catch (err) {
+				// Claude may not have seen this turn, so send the post and card feedback again next time.
+				thread.postHash = '';
+				thread.reported = before.reported;
+				thread.carry = before.carry;
+				const message = signal.aborted ? 'Stopped.' : describe(err).message;
 				thread.display.push({ kind: 'note', text: message });
-				emit({ t: 'error', message, setup });
+				if (signal.aborted) emit({ t: 'activity', text: message });
+				else emit({ t: 'error', message, setup: describe(err).setup });
+			} finally {
+				thread.cost += cost;
+				await this.save(slug, thread);
+			}
+			// Compact now, while the conversation is still in the prompt cache, rather than when he next writes.
+			if (ok && !signal.aborted && (thread.context ?? 0) >= this.compactAt) {
+				try {
+					cost += await this.compactThread(slug, thread, 'auto', emit, signal);
+				} catch (err) {
+					// The conversation still works uncompacted; say so and carry on.
+					const note = { kind: 'note' as const, text: `Couldn't compact the conversation: ${describe(err).message}` };
+					thread.display.push(note);
+					emit({ t: 'activity', text: note.text });
+				}
+				await this.save(slug, thread);
 			}
 		} finally {
-			thread.cost += cost;
-			await this.save(slug, thread);
+			this.busy.delete(slug);
 		}
-		// Compact now, while the conversation is still in the prompt cache, rather than when he next writes.
-		if (ok && !signal.aborted && (thread.context ?? 0) >= this.compactAt) {
-			try {
-				cost += await this.compactThread(slug, thread, 'auto', emit, signal);
-			} catch (err) {
-				// The conversation still works uncompacted; say so and carry on.
-				const note = { kind: 'note' as const, text: `Couldn't compact the conversation: ${describe(err).message}` };
-				thread.display.push(note);
-				emit({ t: 'activity', text: note.text });
-			}
-			await this.save(slug, thread);
-		}
-		this.busy.delete(slug);
 		emit({ t: 'done', cost, total: thread.cost, context: thread.context ?? 0 });
+	}
+
+	/**
+	 * Rewinds the conversation to just before his message at `index`: the message and everything
+	 * after it go, and the backend branches from the snapshot taken before it. Without a usable
+	 * snapshot (older chats, or the first message after a compaction), the next turn starts a
+	 * fresh session from a recap instead.
+	 */
+	private rewind(thread: Thread, index: number) {
+		const item = thread.display[index];
+		if (!item || item.kind !== 'user') throw new HttpError(400, 'That message is not one of yours.');
+		if (index < thread.display.findLastIndex((d) => d.kind === 'compacted')) {
+			throw new HttpError(400, "Messages from before the conversation was compacted can't be edited.");
+		}
+		thread.display = thread.display.slice(0, index);
+		const b = item.before;
+		if (b?.checkpoint !== undefined && this.backend.rewind(thread.state, b.checkpoint)) {
+			thread.postHash = b.postHash;
+			thread.reported = b.reported;
+			thread.carry = b.carry;
+			thread.context = b.context;
+		} else {
+			thread.reported = b?.reported ?? thread.reported;
+			thread.carry = undefined;
+			thread.context = undefined;
+			thread.recapNext = true;
+		}
 	}
 
 	/** Compacts a conversation on request (the panel's Compact button). */
@@ -474,10 +598,9 @@ export class Assistant {
 		return this.system(slug, [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n'));
 	}
 
-	/** The conversation so far, as text, for a new session that replaces a lost one. */
-	private recap(thread: Thread) {
+	/** A conversation as text, for a new session that replaces a lost or rewound one. */
+	private recap(items: DisplayItem[]) {
 		const lines: string[] = [];
-		const items = thread.display.slice(0, -1);
 		const last = items.findLastIndex((d) => d.kind === 'compacted');
 		if (last >= 0) {
 			const c = items[last] as Extract<DisplayItem, { kind: 'compacted' }>;
@@ -493,7 +616,7 @@ export class Assistant {
 		}
 		const text = lines.join('\n\n');
 		const recent = text.length > 60_000 ? `…\n${text.slice(-60_000)}` : text;
-		return `<earlier_conversation>\nYour earlier conversation with him about this post. The session that held it expired, so it is replayed here. Carry on from it.\n\n${recent}\n</earlier_conversation>`;
+		return `<earlier_conversation>\nYour earlier conversation with him about this post, replayed here because the session that held it is gone. Carry on from it.\n\n${recent}\n</earlier_conversation>`;
 	}
 
 	/** The message Claude sees: card feedback, the post (if it changed), the selection and the message. */
