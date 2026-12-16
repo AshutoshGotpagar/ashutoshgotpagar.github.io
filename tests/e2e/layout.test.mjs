@@ -72,6 +72,31 @@ ok(/Saved/.test(await js(`document.getElementById('status').textContent`)), 'app
 await js(`(() => { const t = document.getElementById('title'); t.value = ${JSON.stringify(TITLE + ' 2')}; t.dispatchEvent(new Event('input')); })()`); await sleep(1400);
 ok(await js(`fetch('/__writer/post?slug=${SLUG}').then(r => r.json()).then(j => j.data.title.endsWith(' 2'))`), 'title edits save');
 
+// Title and description: wrap long text, stay one line of text, Enter moves on
+const titleH = () => js(`document.getElementById('title').offsetHeight`);
+const oneLine = await titleH();
+await js(`(() => { const t = document.getElementById('title'); t.focus(); t.value = 'A much longer title that cannot possibly fit on one line of this editor column at all'; t.dispatchEvent(new Event('input')); })()`);
+await sleep(200);
+ok((await titleH()) > oneLine * 1.6, `a long title wraps onto more lines (${oneLine}px → ${await titleH()}px)`);
+await js(`(() => { const t = document.getElementById('title'); t.value = 'Pasted\\nwith a line break'; t.dispatchEvent(new Event('input')); })()`);
+ok((await js(`document.getElementById('title').value`)) === 'Pasted with a line break', 'line breaks in the title become spaces');
+await key('Enter', 'Enter', 0, 13); await sleep(100);
+ok((await js(`document.activeElement.id`)) === 'description', 'Enter in the title moves to the description');
+await key('Enter', 'Enter', 0, 13); await sleep(100);
+ok(await js(`document.activeElement.classList.contains('ProseMirror')`), 'Enter in the description moves into the post');
+ok((await titleH()) === oneLine, 'the title shrinks back when it is short again');
+await js(`(() => { const t = document.getElementById('title'); t.value = ${JSON.stringify(TITLE)}; t.dispatchEvent(new Event('input')); })()`);
+await sleep(1400);
+
+// Focus ring on the title only after keyboard navigation
+await js(`document.getElementById('title').focus()`);
+ok((await js(`getComputedStyle(document.getElementById('title')).outlineStyle`)) === 'none', 'no focus ring on the title after a click');
+await key('Tab', 'Tab', 1, 9); await sleep(100); // Shift+Tab back from the description
+await js(`document.getElementById('title').focus()`);
+ok((await js(`getComputedStyle(document.getElementById('title')).outlineStyle`)) !== 'none', 'a focus ring after moving by keyboard');
+await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 400, button: 'left', clickCount: 1 });
+await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 700, y: 400, button: 'left', clickCount: 1 });
+
 // Ctrl+J opens Claude's inline menu (no call is made until an option is chosen)
 await js(`(() => { const p = document.querySelector('#editor .ProseMirror p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.querySelector('#editor .ProseMirror').focus(); })()`);
 await sleep(200);
@@ -87,7 +112,7 @@ await page.send('Input.insertText', { text: '\n' }); await sleep(100);
 await key('Enter', 'Enter', 0, 13); await sleep(200);
 await page.send('Input.insertText', { text: '/' }); await sleep(600);
 const slash = await js(`(() => { const m = document.querySelector('.milkdown-slash-menu'); if (!m || getComputedStyle(m).display === 'none') return null; const r = m.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight }; })()`);
-ok(slash && slash.top >= 48 && slash.top < slash.h, `slash menu appears on screen (${JSON.stringify(slash)})`);
+ok(slash && slash.top >= 48 && slash.bottom <= slash.h, `slash menu fits on screen (${JSON.stringify(slash)})`);
 await shot('slash');
 await key('Escape', 'Escape', 0, 27); await key('Backspace', 'Backspace', 0, 8); await sleep(200);
 

@@ -65,14 +65,15 @@ import { Font } from 'astro:assets';
 
 			<div id="editor-wrap" class="scroller" hidden>
 				<div class="doc-head">
-					<input id="title" class="title-input" placeholder="Title" autocomplete="off" aria-label="Title" />
-					<input
+					<!-- Textareas so long titles wrap; editor.ts keeps them to one line of text and fits their height -->
+					<textarea id="title" class="title-input" rows="1" placeholder="Title" autocomplete="off" aria-label="Title"></textarea>
+					<textarea
 						id="description"
 						class="description-input"
+						rows="1"
 						placeholder="One-line description, shown in post lists and link previews"
 						autocomplete="off"
-						aria-label="Description"
-					/>
+						aria-label="Description"></textarea>
 					<p id="mdx-note" class="mdx-note" hidden>
 						This is an MDX post with components, so it can't be edited here. Edit the file in your code editor; the
 						preview still works.
@@ -569,7 +570,10 @@ import { Font } from 'astro:assets';
 			.doc-head {
 				padding: 2.2em 60px 0.6em;
 			}
-			.doc-head input {
+			.doc-head textarea {
+				display: block;
+				resize: none;
+				overflow: hidden;
 				display: block;
 				width: 100%;
 				border: none;
@@ -586,7 +590,13 @@ import { Font } from 'astro:assets';
 				color: var(--muted) !important;
 				margin-top: 0.45em;
 			}
-			.doc-head input::placeholder {
+			/* Text fields match :focus-visible even on a click, so show a ring only after keyboard navigation */
+			body.keyboard-nav .doc-head textarea:focus {
+				outline: 2px solid var(--ring);
+				outline-offset: 6px;
+				border-radius: 4px;
+			}
+			.doc-head textarea::placeholder {
 				color: var(--muted);
 				opacity: 0.55;
 			}
@@ -702,7 +712,7 @@ import { Font } from 'astro:assets';
 
 			/* Short screens: the slash menu must fit above or below the cursor */
 			#editor .milkdown .milkdown-slash-menu .menu-groups {
-				max-height: min(420px, calc(50vh - 70px));
+				max-height: min(420px, calc(50vh - 140px));
 			}
 
 			/* ---------- empty state ---------- */

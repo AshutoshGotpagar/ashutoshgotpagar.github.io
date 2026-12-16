@@ -8,12 +8,14 @@ Run `bun run dev` and open **http://localhost:4321/write**. This page only exist
 
 | Area | What it does |
 |---|---|
-| Pending list | Your drafts, ordered by target publish date. Overdue drafts show in red, and ones due within 3 days in amber. |
+| Pending list | Your drafts, ordered by target publish date. Overdue drafts show in red, and ones due within 3 days in amber. The **☰** button hides it; in windows narrower than about 1180 px it opens as a drawer over the editor. |
 | Published list | Live posts, newest first. |
 | **+ New post** | Asks for a title, an optional description and an optional target date, then creates a draft. |
 | Editor | A WYSIWYG editor that saves to Markdown. Format with the toolbar or Markdown shortcuts (`## `, `- `, `**bold**`), type `/` for a block menu, and paste or drop images straight in. |
-| Autosave | Saves about a second after you stop typing. **Ctrl+S** saves immediately. |
-| Preview | The real post page, reloaded after each save. **Preview** toggles it. |
+| Autosave | Saves about a second after you stop typing. **Ctrl+S** saves immediately. In the title and description, **Enter** moves on to the next field. |
+| Side panel | **Preview \| ✦ Claude** in the top bar switches the right-hand panel, and clicking the open one (or **×**) closes it. Preview is the real post page, reloaded after each save. In windows narrower than about 900 px the panel opens over the editor instead. |
+| Focus mode | **Ctrl+.** hides the list and the panel; press it again to bring them back. |
+| Colour scheme | Follows your system's light or dark setting. |
 | **✦ Claude** | An editor that sees the whole post. Ask it anything, or use **Interview me**, **Outline**, **Review draft**, **Title & description** or **Ready to publish?** Its suggestions arrive as cards you **Apply**, **Insert** or **Dismiss**; nothing changes until you do. |
 | Ask Claude inline | Select text and press **Ctrl+J** (or **Ask Claude** in the toolbar), then pick Improve, Tighten, Simplify, Make it concrete, Fix grammar or Continue writing, or type an instruction. The rewrite appears as a diff to accept or reject. |
 | **Publish** | Sets today as the publish date, then commits only this post and its images and pushes to `main`. It's live in a minute or two. On an already-published post, the button is **Push changes**. |

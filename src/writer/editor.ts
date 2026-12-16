@@ -27,8 +27,45 @@ const empty = $('empty');
 const wrap = $('editor-wrap');
 const editorRoot = $('editor');
 const mdxNote = $('mdx-note');
-const titleIn = $<HTMLInputElement>('title');
-const descIn = $<HTMLInputElement>('description');
+const titleIn = $<HTMLTextAreaElement>('title');
+const descIn = $<HTMLTextAreaElement>('description');
+
+// Title and description are textareas so long text wraps, but each stays one line of text:
+// Enter moves on (title → description → post), pasted line breaks become spaces, and the
+// height follows the text.
+function fitField(el: HTMLTextAreaElement) {
+	el.style.height = 'auto';
+	el.style.height = `${el.scrollHeight}px`;
+}
+const fitFields = () => [titleIn, descIn].forEach(fitField);
+for (const el of [titleIn, descIn]) {
+	el.addEventListener('input', () => {
+		if (/[\r\n]/.test(el.value)) {
+			const at = el.selectionStart;
+			el.value = el.value.replace(/\r?\n/g, ' ');
+			el.setSelectionRange(at, at);
+		}
+		fitField(el);
+	});
+	el.addEventListener('keydown', (e) => {
+		if (e.key !== 'Enter' || e.isComposing) return;
+		e.preventDefault();
+		if (el === titleIn) descIn.focus();
+		else document.querySelector<HTMLElement>('#editor .ProseMirror')?.focus();
+	});
+}
+// Show focus rings on the title and description only when moving around by keyboard.
+addEventListener('keydown', (e) => e.key === 'Tab' && document.body.classList.add('keyboard-nav'), true);
+addEventListener('pointerdown', () => document.body.classList.remove('keyboard-nav'), true);
+
+// Refit when the column's width changes (window resize, panels opening), not on our own height changes.
+let fieldsWidth = 0;
+new ResizeObserver(([entry]) => {
+	const width = Math.round(entry.contentRect.width);
+	if (width === fieldsWidth) return;
+	fieldsWidth = width;
+	requestAnimationFrame(fitFields);
+}).observe(titleIn.parentElement!);
 const plannedIn = $<HTMLInputElement>('plannedDate');
 const pubIn = $<HTMLInputElement>('pubDate');
 const plannedField = $('planned-field');
@@ -265,6 +302,7 @@ async function openPost(slug: string, pushHistory = true) {
 		setStatus('');
 		empty.hidden = true;
 		wrap.hidden = false;
+		fitFields();
 		layout.setPostOpen(true);
 		layout.closeDrawer();
 		wrap.scrollTop = 0;
