@@ -1,23 +1,15 @@
-// Claude writing assistant for the /write page. Runs inside the dev server only, so
-// credentials never reach the browser. Two modes:
+// Claude writing assistant for the /write page. Runs inside the dev server only. Two modes:
 //   inline: rewrite the selection (or write at the cursor), streamed as plain text into
 //           Crepe's AI diff review.
 //   chat:   a conversation per post in the side panel. Claude proposes changes through
 //           tools, which the page shows as cards the author applies or dismisses.
+// Claude is reached through a backend: your Claude Code login (claude-code.ts, the default)
+// or the Claude API (api-backend.ts). This file holds what both share: prompts, tools,
+// the voice context and the conversation shown in the panel.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
 import { HttpError, type Posts } from './posts';
-
-export const MODEL = 'claude-opus-5-5';
-const BETAS: Anthropic.Beta.AnthropicBeta[] = ['server-side-fallback-2026-07-01'];
-/** Approximate Claude Opus 5.5 prices in USD per million tokens, for the cost hint in the panel. */
-const PRICE = { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 };
-const MAX_STEPS = 5;
-
-type Msg = Anthropic.Beta.BetaMessageParam;
-type Usage = Anthropic.Beta.BetaUsage;
 
 export type CardStatus = 'open' | 'applied' | 'dismissed';
 export type DisplayItem =
@@ -26,8 +18,21 @@ export type DisplayItem =
 	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus }
 	| { kind: 'note'; text: string };
 
+export type ChatEvent =
+	| { t: 'text'; text: string }
+	| { t: 'card'; card: Extract<DisplayItem, { kind: 'card' }> }
+	| { t: 'done'; cost: number; total: number }
+	| { t: 'error'; message: string; setup?: boolean };
+
+/** What a backend keeps between turns: API message history, or a Claude Code session id. */
+export interface BackendState {
+	messages?: any[];
+	sessionId?: string;
+}
+
 interface Thread {
-	messages: Msg[];
+	backend: string;
+	state: BackendState;
 	display: DisplayItem[];
 	/** Card statuses Claude has already been told about. */
 	reported: Record<string, CardStatus>;
@@ -35,15 +40,49 @@ interface Thread {
 	cost: number;
 }
 
-export type ChatEvent =
-	| { t: 'text'; text: string }
-	| { t: 'card'; card: Extract<DisplayItem, { kind: 'card' }> }
-	| { t: 'done'; cost: number; total: number }
-	| { t: 'error'; message: string; setup?: boolean };
+export interface SystemParts {
+	base: string;
+	/** Voice guide and published posts: stable, so backends can cache it. */
+	context: string;
+	rules: string;
+}
+
+export interface TurnHooks {
+	text(delta: string): void;
+	card(id: string, tool: string, input: unknown): void;
+}
+
+export interface Status {
+	ready: boolean;
+	backend: string;
+	model: string;
+	/** "plan" (counts against your Claude plan) or "api" (pay per use). */
+	billing: 'plan' | 'api';
+	message?: string;
+	setup?: boolean;
+}
+
+export interface Backend {
+	name: string;
+	status(): Promise<Status>;
+	inline(system: SystemParts, prompt: string, signal: AbortSignal): AsyncGenerator<string>;
+	/** Runs one chat turn, including any tool calls, and returns its cost in USD (0 on a plan). */
+	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal): Promise<number>;
+}
+
+/** An error to show in the panel; `setup` means Claude isn't connected. */
+export class AiError extends Error {
+	constructor(
+		message: string,
+		public setup = false,
+	) {
+		super(message);
+	}
+}
 
 // ---------- prompts ----------
 
-const BASE = `You are the writing assistant built into the private editor that Ashutosh Gotpagar uses to write his blog (https://ashutoshgotpagar.github.io). He is a software developer. His posts are about things he builds, problems he solves and things he learns.
+export const BASE = `You are the writing assistant built into the private editor that Ashutosh Gotpagar uses to write his blog (https://ashutoshgotpagar.github.io). He is a software developer. His posts are about things he builds, problems he solves and things he learns.
 
 Be a good editor and thinking partner. He is the author: the ideas, experiences and opinions in a post are his, and the words should sound like him. Help him think, structure and tighten; don't take the post over.
 
@@ -53,11 +92,11 @@ Be a good editor and thinking partner. He is the author: the ideas, experiences 
 - Write plainly. No hype, filler or stock phrases ("delve", "in today's fast-paced world", "game-changer", "it's worth noting", "in conclusion").
 - Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src).`;
 
-const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, or, when there is no selection, write new text at the [[CURSOR]] marker in the post.
+export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, or, when there is no selection, write new text at the [[CURSOR]] marker in the post.
 
 Output only the Markdown that goes into the post: no preamble, no explanation, and no code fence around it. Keep the selection's Markdown structure (lists, links, code) unless the instruction asks to change it. Don't repeat text that surrounds the selection.`;
 
-const CHAT_RULES = `You are talking with him in a panel next to the editor. Each of his messages includes the current post, or says that it hasn't changed.
+export const CHAT_RULES = `You are talking with him in a panel next to the editor. Each of his messages includes the current post, or says that it hasn't changed.
 
 Your tools put proposals in front of him as cards he can apply with one click. Prefer them to pasting rewritten text into the chat:
 - suggest_edit: a concrete rewrite of a short passage.
@@ -69,14 +108,20 @@ Quote the post exactly, as plain text without Markdown syntax. Keep each quote i
 
 Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.`;
 
+// ---------- tools (cards) ----------
+
 const str = (description: string) => ({ type: 'string' as const, description });
 
-const TOOLS: Anthropic.Beta.BetaTool[] = [
+export interface ToolDef {
+	name: string;
+	description: string;
+	input_schema: { type: 'object'; additionalProperties: false; required: string[]; properties: Record<string, any> };
+}
+
+export const TOOLS: ToolDef[] = [
 	{
 		name: 'suggest_edit',
 		description: 'Propose replacing a short passage of the post with a rewrite. The author sees a card with the before and after, and an Apply button.',
-		strict: true,
-		eager_input_streaming: true,
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -91,8 +136,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 	{
 		name: 'comment',
 		description: 'Leave a note on a passage, like an editor in the margin, when the fix is for the author to make.',
-		strict: true,
-		eager_input_streaming: true,
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -106,8 +149,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 	{
 		name: 'insert_text',
 		description: 'Propose new Markdown to add to the post, such as an outline, a section or a paragraph. The author sees a preview and an Insert button.',
-		strict: true,
-		eager_input_streaming: true,
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -121,8 +162,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 	{
 		name: 'set_field',
 		description: "Offer options for the post's title or its one-line description. The author picks one with a click.",
-		strict: true,
-		eager_input_streaming: true,
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -135,8 +174,8 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 	},
 ];
 
-/** Tool inputs stream without server-side validation, so check them before showing a card. */
-function validInput(name: string, input: any): string | null {
+/** Checks a tool input before it becomes a card; returns the problem, or null when it's fine. */
+export function validInput(name: string, input: any): string | null {
 	const isStr = (v: unknown) => typeof v === 'string';
 	if (!input || typeof input !== 'object') return 'Input must be an object.';
 	switch (name) {
@@ -169,35 +208,23 @@ export interface PostSnapshot {
 }
 
 export class Assistant {
-	private client: Anthropic;
 	private dir: string;
 	private busy = new Set<string>();
-	private ready: { ok: boolean; at: number } = { ok: false, at: 0 };
 
 	constructor(
 		private root: string,
 		private posts: Posts,
-		apiKey?: string,
+		private backend: Backend,
 	) {
-		this.client = new Anthropic(apiKey ? { apiKey } : {});
 		this.dir = path.join(root, '.writer', 'ai');
 	}
 
-	/** Whether Claude can be reached with the credentials on this machine. */
-	async status() {
-		if (this.ready.ok && Date.now() - this.ready.at < 10 * 60_000) return { ready: true, model: MODEL };
-		try {
-			await this.client.models.list({ limit: 1 });
-			this.ready = { ok: true, at: Date.now() };
-			return { ready: true, model: MODEL };
-		} catch (err) {
-			return { ready: false, model: MODEL, ...describe(err) };
-		}
+	status() {
+		return this.backend.status();
 	}
 
-	// ----- context shared by both modes -----
-
-	private async system(slug: string, rules: string): Promise<Anthropic.Beta.BetaTextBlockParam[]> {
+	/** The base prompt, his voice guide and his latest published posts, plus the mode's rules. */
+	private async system(slug: string, rules: string): Promise<SystemParts> {
 		const voice = await readFile(path.join(this.root, 'docs', 'voice.md'), 'utf8').catch(() => '');
 		const published = (await this.posts.list())
 			.filter((p) => !p.draft && p.slug !== slug && p.ext === '.md')
@@ -215,12 +242,7 @@ export class Assistant {
 		]
 			.filter(Boolean)
 			.join('\n\n');
-		// The base prompt and his writing samples rarely change, so they are cached together.
-		return [
-			{ type: 'text', text: BASE },
-			{ type: 'text', text: context || 'No voice guide or published posts yet.', cache_control: { type: 'ephemeral' } },
-			{ type: 'text', text: rules },
-		];
+		return { base: BASE, context: context || 'No voice guide or published posts yet.', rules };
 	}
 
 	// ----- inline -----
@@ -231,28 +253,14 @@ export class Assistant {
 		ctx: { title?: string; description?: string; document: string; selection: string; instruction: string },
 		signal: AbortSignal,
 	): AsyncGenerator<string> {
-		const parts = [
+		const prompt = [
 			`<post>\n<title>${ctx.title ?? ''}</title>\n<description>${ctx.description ?? ''}</description>\n<body>\n${ctx.document}\n</body>\n</post>`,
 			ctx.selection ? `<selection>\n${ctx.selection}\n</selection>` : '',
 			`<instruction>\n${ctx.instruction}\n</instruction>`,
-		].filter(Boolean);
-		const stream = this.client.beta.messages.stream(
-			{
-				model: MODEL,
-				max_tokens: 8000,
-				betas: BETAS,
-				fallbacks: 'default',
-				output_config: { effort: 'low' },
-				system: await this.system(slug, INLINE_RULES),
-				messages: [{ role: 'user', content: parts.join('\n\n') }],
-			},
-			{ signal },
-		);
-		for await (const event of stream) {
-			if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') yield event.delta.text;
-		}
-		const final = await stream.finalMessage();
-		if (final.stop_reason === 'refusal') throw new HttpError(422, 'Claude declined to rewrite this passage.');
+		]
+			.filter(Boolean)
+			.join('\n\n');
+		yield* this.backend.inline(await this.system(slug, INLINE_RULES), prompt, signal);
 	}
 
 	// ----- chat -----
@@ -265,7 +273,7 @@ export class Assistant {
 		try {
 			return JSON.parse(await readFile(this.file(slug), 'utf8'));
 		} catch {
-			return { messages: [], display: [], reported: {}, postHash: '', cost: 0 };
+			return { backend: this.backend.name, state: {}, display: [], reported: {}, postHash: '', cost: 0 };
 		}
 	}
 
@@ -287,7 +295,7 @@ export class Assistant {
 		await this.save(slug, thread);
 	}
 
-	/** One chat turn: runs Claude until it stops calling tools, streaming events to `emit`. */
+	/** One chat turn: streams Claude's reply and cards to `emit`. */
 	async chat(
 		slug: string,
 		input: { message: string; label?: string; post: PostSnapshot; selection?: string },
@@ -297,80 +305,46 @@ export class Assistant {
 		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
 		this.busy.add(slug);
 		const thread = await this.thread(slug);
-		const usage: Usage[] = [];
+		if (thread.backend !== this.backend.name) {
+			// Switched between the API and Claude Code: start a fresh conversation underneath.
+			thread.backend = this.backend.name;
+			thread.state = {};
+			thread.postHash = '';
+		}
+		const reportedBefore = { ...thread.reported };
+		let cost = 0;
 		try {
-			thread.messages.push({ role: 'user', content: this.userTurn(thread, input) });
+			const prompt = this.userTurn(thread, input);
 			thread.display.push({ kind: 'user', text: input.label || input.message });
 			await this.save(slug, thread);
 
-			const system = await this.system(slug, CHAT_RULES);
-			for (let step = 0; step < MAX_STEPS; step++) {
-				let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
-				const stream = this.client.beta.messages.stream(
-					{
-						model: MODEL,
-						max_tokens: 16000,
-						betas: BETAS,
-						fallbacks: 'default',
-						output_config: { effort: 'medium' },
-						cache_control: { type: 'ephemeral' },
-						system,
-						tools: TOOLS,
-						messages: thread.messages,
-					},
-					{ signal },
-				);
-				stream.on('text', (delta) => {
+			let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
+			const hooks: TurnHooks = {
+				text: (delta) => {
 					if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
 					text.text += delta;
 					emit({ t: 'text', text: delta });
-				});
-				stream.on('contentBlock', (block) => {
-					if (block.type !== 'tool_use') return;
+				},
+				card: (id, tool, toolInput) => {
 					text = null; // text after a card starts a new paragraph in the panel
-					if (validInput(block.name, block.input)) return; // reported back to Claude below
-					const card = { kind: 'card' as const, id: block.id, tool: block.name, input: block.input as any, status: 'open' as const };
+					if (validInput(tool, toolInput)) return; // Claude was told the input was invalid
+					const card = { kind: 'card' as const, id, tool, input: toolInput as Record<string, any>, status: 'open' as const };
 					thread.display.push(card);
 					emit({ t: 'card', card });
-				});
-
-				const message = await stream.finalMessage();
-				usage.push(message.usage);
-				thread.messages.push({ role: 'assistant', content: message.content as Anthropic.Beta.BetaContentBlockParam[] });
-
-				if (message.stop_reason === 'refusal') {
-					thread.display.push({ kind: 'note', text: 'Claude declined to continue this request.' });
-					emit({ t: 'error', message: 'Claude declined to continue this request.' });
-					break;
-				}
-				const calls = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
-				if (message.stop_reason !== 'tool_use' || calls.length === 0) {
-					if (message.stop_reason === 'max_tokens') emit({ t: 'error', message: 'The reply was cut off. Ask Claude to continue.' });
-					break;
-				}
-				// Cards don't change the post by themselves, so the tool "result" is just that it was shown.
-				thread.messages.push({
-					role: 'user',
-					content: calls.map((call) => {
-						const problem = validInput(call.name, call.input);
-						return {
-							type: 'tool_result' as const,
-							tool_use_id: call.id,
-							content: problem ?? 'Shown to the author as a card.',
-							...(problem ? { is_error: true } : {}),
-						};
-					}),
-				});
-			}
+				},
+			};
+			cost = await this.backend.turn(thread.state, await this.system(slug, CHAT_RULES), prompt, hooks, signal);
 		} catch (err) {
-			if (!signal.aborted) {
+			// Claude may not have seen this turn, so send the post and card feedback again next time.
+			thread.postHash = '';
+			thread.reported = reportedBefore;
+			if (signal.aborted) thread.display.push({ kind: 'note', text: 'Stopped.' });
+			else {
 				const { message, setup } = describe(err);
+				thread.display.push({ kind: 'note', text: message });
 				emit({ t: 'error', message, setup });
-			} else {
-				thread.display.push({ kind: 'note', text: 'Stopped.' });
 			}
 		} finally {
-			const cost = usage.reduce((sum, u) => sum + costOf(u), 0);
 			thread.cost += cost;
 			await this.save(slug, thread);
 			this.busy.delete(slug);
@@ -378,7 +352,7 @@ export class Assistant {
 		}
 	}
 
-	/** The user message Claude sees: card feedback, the post (if it changed), the selection and the message. */
+	/** The message Claude sees: card feedback, the post (if it changed), the selection and the message. */
 	private userTurn(thread: Thread, input: { message: string; post: PostSnapshot; selection?: string }) {
 		const parts: string[] = [];
 
@@ -406,24 +380,8 @@ export class Assistant {
 	}
 }
 
-function costOf(u: Usage) {
-	return (
-		((u.input_tokens ?? 0) * PRICE.input +
-			(u.output_tokens ?? 0) * PRICE.output +
-			(u.cache_creation_input_tokens ?? 0) * PRICE.cacheWrite +
-			(u.cache_read_input_tokens ?? 0) * PRICE.cacheRead) /
-		1_000_000
-	);
-}
-
-/** Turns SDK errors into a message for the panel; `setup` means Claude isn't connected. */
 export function describe(err: unknown): { message: string; setup?: boolean } {
-	if (err instanceof Anthropic.CredentialsError || err instanceof Anthropic.AuthenticationError) {
-		return { message: 'Claude is not connected on this machine yet.', setup: true };
-	}
-	if (err instanceof Anthropic.RateLimitError) return { message: 'Rate limited by the Claude API. Try again in a minute.' };
-	if (err instanceof Anthropic.APIConnectionError) return { message: 'Could not reach the Claude API. Check your connection.' };
-	if (err instanceof Anthropic.APIError) return { message: `Claude API error ${err.status ?? ''}: ${err.message}` };
+	if (err instanceof AiError) return { message: err.message, setup: err.setup };
 	if (err instanceof HttpError) return { message: err.message };
 	return { message: (err as Error)?.message ?? String(err) };
 }

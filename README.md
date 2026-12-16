@@ -20,7 +20,7 @@ Run `bun run dev` and open **http://localhost:4321/write**. This page only exist
 
 Publishing only works while the repo is on the `main` branch.
 
-**Claude setup (once):** sign in with `ant auth login` (Anthropic's CLI; needs a Claude Console account, and API usage is billed there, separately from a claude.ai plan), or put `ANTHROPIC_API_KEY=…` in `.env`. Edit `docs/voice.md` so its suggestions sound like you: Claude reads it, plus your three latest published posts, on every request. Conversations are kept in `.writer/ai/`, which git ignores. See decision 0007.
+**Claude:** it runs on your Claude Code login (`claude -p`), so it counts against your Claude plan and needs no API key. If the panel says it isn't connected, run `claude auth login`. To use the pay-per-use Claude API instead, put `WRITER_AI_BACKEND=api` and `ANTHROPIC_API_KEY=…` in `.env`. Edit `docs/voice.md` so its suggestions sound like you: Claude reads it, plus your three latest published posts, on every request. Conversations are kept in `.writer/ai/`, which git ignores. See decisions 0007 and 0008.
 
 From the terminal, `bun run new "My post title" 2026-12-31` creates a draft with a target date.
 

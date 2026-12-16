@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import type { AstroIntegration } from 'astro';
 import { type ViteDevServer, loadEnv } from 'vite';
 import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
+import { ApiBackend } from './api-backend';
+import { ClaudeCodeBackend } from './claude-code';
 import { HttpError, Posts, assertSlug } from './posts';
 
 const run = promisify(execFile);
@@ -25,9 +27,16 @@ export default function writer(): AstroIntegration {
 			},
 			'astro:server:setup': ({ server, logger }) => {
 				const posts = new Posts(root);
-				// An API key in .env works too; otherwise the SDK finds `ant auth login` credentials.
-				const env = loadEnv('development', root, 'ANTHROPIC_');
-				const ai = new Assistant(root, posts, env.ANTHROPIC_API_KEY || undefined);
+				// Claude runs through your Claude Code login by default (counts against your plan).
+				// WRITER_AI_BACKEND=api in .env uses the Claude API instead (billed per use), with
+				// ANTHROPIC_API_KEY from .env or `ant auth login` credentials.
+				const env = loadEnv('development', root, ['ANTHROPIC_', 'WRITER_']);
+				const backend =
+					env.WRITER_AI_BACKEND === 'api'
+						? new ApiBackend(env.ANTHROPIC_API_KEY || undefined)
+						: new ClaudeCodeBackend(fileURLToPath(new URL('./cards-mcp.mjs', import.meta.url)));
+				const ai = new Assistant(root, posts, backend);
+				logger.info(`Claude assistant: ${backend.name === 'api' ? 'Claude API' : 'your Claude Code login'}`);
 				scopeReloads(server);
 				server.middlewares.use('/__writer', (req, res) => {
 					const url = new URL(req.url ?? '/', 'http://localhost');

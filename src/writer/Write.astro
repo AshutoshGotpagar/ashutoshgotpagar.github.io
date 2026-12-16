@@ -72,20 +72,7 @@
 			<div id="claude" class="claude">
 				<div id="claude-setup" class="setup" hidden>
 					<strong>Claude isn't connected yet.</strong>
-					<p>
-						The assistant calls the Claude API from this laptop's dev server, and your draft is
-						sent only when you ask Claude something. Connect it once, either way:
-					</p>
-					<ol>
-						<li>
-							Sign in with <code>ant auth login</code> (Anthropic's CLI). It needs a Claude Console
-							account; API usage is billed there, separately from a claude.ai plan.
-						</li>
-						<li>
-							Or put <code>ANTHROPIC_API_KEY=…</code> in <code>~/Projects/my-site/.env</code> (git
-							ignores it) and restart <code>bun run dev</code>.
-						</li>
-					</ol>
+					<div id="claude-setup-msg"></div>
 					<button id="claude-recheck">Check again</button>
 				</div>
 

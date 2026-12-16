@@ -1,6 +1,6 @@
 # 0007. Claude as an editor in the /write page, not a ghostwriter
 
-- **Status:** Accepted
+- **Status:** Accepted. "How it runs" superseded by 0008: Claude Code login by default, the API as an option
 - **Date:** 2026-12-16
 - **Issue:** ASH-48
 

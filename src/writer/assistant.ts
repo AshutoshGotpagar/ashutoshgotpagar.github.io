@@ -100,6 +100,9 @@ export function createAssistant(host: Host) {
 	const stopBtn = $<HTMLButtonElement>('claude-stop');
 	const costEl = $('claude-cost');
 	const selChip = $('claude-selection');
+	const setupMsg = $('claude-setup-msg');
+	let billing: 'plan' | 'api' = 'plan';
+	let total = 0;
 
 	let items: Item[] = [];
 	let loadedFor: string | null = null;
@@ -121,11 +124,19 @@ export function createAssistant(host: Host) {
 			const res = await fetch('/__writer/ai/status');
 			const body = await res.json();
 			ready = !!body.ready;
+			billing = body.billing ?? billing;
+			if (!ready) showSetup(body.message ?? 'Claude is not available.');
+			setCost(total);
 		} catch {
 			ready = false;
+			showSetup("Couldn't reach the dev server.");
 		}
 		setup.hidden = ready;
 		return ready;
+	}
+	function showSetup(message: string) {
+		setupMsg.innerHTML = render(message);
+		setup.hidden = false;
 	}
 	$('claude-recheck').addEventListener('click', async () => {
 		if (await checkReady(true)) host.toast('Claude is connected.');
@@ -147,7 +158,7 @@ export function createAssistant(host: Host) {
 			const body = await res.json().catch(() => ({}));
 			if (body.setup) {
 				ready = false;
-				setup.hidden = false;
+				showSetup(body.error);
 				openPanel();
 			}
 			throw new Error(body.error ?? `${res.status} ${res.statusText}`);
@@ -241,8 +252,14 @@ export function createAssistant(host: Host) {
 		}
 	}
 
-	function setCost(total: number) {
-		costEl.textContent = total > 0 ? `This chat ≈ $${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}` : '';
+	function setCost(value: number) {
+		total = value;
+		costEl.textContent =
+			billing === 'plan'
+				? 'Uses your Claude plan'
+				: total > 0
+					? `This chat ≈ $${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}`
+					: '';
 	}
 
 	function renderAll() {
@@ -527,7 +544,7 @@ export function createAssistant(host: Host) {
 					} else if (event.t === 'error') {
 						if (event.setup) {
 							ready = false;
-							setup.hidden = false;
+							showSetup(event.message);
 						}
 						const note: Item = { kind: 'note', text: event.message };
 						items.push(note);
