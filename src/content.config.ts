@@ -16,6 +16,8 @@ const blog = defineCollection({
 			heroImage: z.optional(image()),
 			// Drafts show up in `bun run dev` but are left out of the built site and RSS.
 			draft: z.boolean().default(false),
+			// Estimated publish date for a draft. Used by the /write page; removed on publish.
+			plannedDate: z.coerce.date().optional(),
 		}),
 });
 

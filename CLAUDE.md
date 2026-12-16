@@ -13,7 +13,8 @@ Ashutosh Gotpagar's portfolio and blog. It shows the projects Ashutosh builds an
 | Command | What it does |
 |---|---|
 | `bun run dev` | Dev server on :4321, with drafts visible. For a background server, `bunx astro dev --background`, then `astro dev stop`, `astro dev status` or `astro dev logs`. |
-| `bun run new "Title"` | Creates a draft post in `src/content/blog/` |
+| `bun run new "Title" [YYYY-MM-DD]` | Creates a draft post, optionally with a target date |
+| http://localhost:4321/write | The local writing page (dev only): post lists, WYSIWYG editor, autosave, preview, publish |
 | `bun run build` | Production build into `dist/`, without drafts. It must pass with no warnings. |
 | `bun run preview` | Serves `dist/` locally |
 
@@ -27,6 +28,12 @@ Ashutosh Gotpagar's portfolio and blog. It shows the projects Ashutosh builds an
   - Site name and links live in `src/consts.ts`. `site` in `astro.config.mjs` is the live URL; update it when the domain changes (ASH-40), because RSS and canonical URLs depend on it.
   - Projects go in `src/content/projects/` (ASH-43).
   - Text in Ashutosh's own voice (Home intro, About, posts) is drafted by Claude and marked with a "written by Claude" comment for Ashutosh to rewrite. Never present it as final.
+- **Writer (`src/writer/`):**
+  - `integration.ts` injects `/write` only for `astro dev` and serves a file API under `/__writer/*` through Vite middleware. `posts.ts` holds the file logic, shared with `scripts/new-post.ts`.
+  - The editor is Milkdown Crepe. It saves Markdown; `cleanMarkdown()` strips the `<br />` that empty paragraphs produce. MDX posts open read-only.
+  - Writer saves would normally make the dev server reload every tab, including `/write`. `scopeReloads()` aims those reloads at the post's own page instead, so the preview iframe reloads and the editor doesn't. Keep this in mind when upgrading Astro or Vite.
+  - Publish refuses unless on `main`, sets `draft: false`, `pubDate: today` and removes `plannedDate`, then commits only the post and its `src/assets/blog/<slug>/` folder and pushes.
+  - Test changes with a headless-Chromium CDP script, the way ASH-47 was tested: create a post, type real key events, check the file, confirm `/write` didn't reload. Never click Publish on `main` in a test.
 - **Performance:** ship no client-side JavaScript unless a page needs it, so the site stays fast.
 - **Astro docs:** https://docs.astro.build. Read the routing, content collections, components and styling guides before changing those areas.
 

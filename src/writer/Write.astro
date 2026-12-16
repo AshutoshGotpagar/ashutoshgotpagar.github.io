@@ -1,0 +1,421 @@
+---
+// Local writing page. Only exists in `bun run dev` (injected by ./integration.ts).
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Write · my-site</title>
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+	</head>
+	<body class="with-preview">
+		<aside class="sidebar">
+			<div class="sidebar-head">
+				<a class="home" href="/" target="_blank" title="Open the site">my-site ↗</a>
+				<button id="new-post" class="primary">+ New post</button>
+			</div>
+			<nav class="lists">
+				<h3>Pending <span id="pending-count" class="count"></span></h3>
+				<ul id="pending-list"></ul>
+				<h3>Published <span id="published-count" class="count"></span></h3>
+				<ul id="published-list"></ul>
+			</nav>
+		</aside>
+
+		<main class="editor-pane">
+			<div id="empty" class="empty">
+				<p>Pick a post on the left, or start a new one.</p>
+			</div>
+
+			<div id="editor-wrap" hidden>
+				<div class="fields">
+					<input id="title" class="title-input" placeholder="Title" autocomplete="off" />
+					<input
+						id="description"
+						class="description-input"
+						placeholder="One-line description, shown in post lists and link previews"
+						autocomplete="off"
+					/>
+					<div class="meta">
+						<span id="state-badge" class="state"></span>
+						<label id="planned-field">Target date <input id="plannedDate" type="date" /></label>
+						<label id="pub-field">Published <input id="pubDate" type="date" /></label>
+						<span id="status" class="status"></span>
+						<span class="spacer"></span>
+						<button id="toggle-preview" title="Show or hide the preview">Preview</button>
+						<a id="open-post" target="_blank">Open ↗</a>
+						<button id="publish" class="primary">Publish</button>
+					</div>
+				</div>
+				<p id="mdx-note" class="mdx-note" hidden>
+					This is an MDX post with components, so it can't be edited here. Edit the file in your code
+					editor; the preview still works.
+				</p>
+				<div id="editor"></div>
+			</div>
+		</main>
+
+		<section class="preview-pane">
+			<div class="preview-head">
+				<span>Preview</span>
+				<span class="hint">the real post page, refreshed on every save</span>
+			</div>
+			<iframe id="preview" title="Post preview"></iframe>
+		</section>
+
+		<dialog id="new-dialog">
+			<form id="new-form" method="dialog">
+				<h2>New post</h2>
+				<label>Title<input name="title" required autocomplete="off" /></label>
+				<label>
+					Description <span class="optional">(optional)</span>
+					<input name="description" autocomplete="off" />
+				</label>
+				<label>
+					Target publish date <span class="optional">(optional)</span>
+					<input name="plannedDate" type="date" />
+				</label>
+				<p class="dialog-hint">It starts as a draft. Nothing goes live until you press Publish.</p>
+				<div class="dialog-actions">
+					<button type="button" id="new-cancel">Cancel</button>
+					<button type="submit" class="primary">Create draft</button>
+				</div>
+			</form>
+		</dialog>
+
+		<div id="toast" class="toast" hidden></div>
+
+		<script>
+			import './editor';
+		</script>
+
+		<style is:global>
+			:root {
+				--bg: #fbfbfc;
+				--panel: #ffffff;
+				--line: #e5e7eb;
+				--text: #1f2430;
+				--muted: #6b7280;
+				--accent: #2337ff;
+				--warn: #b45309;
+				--danger: #c0262d;
+				font-family: system-ui, sans-serif;
+				color: var(--text);
+			}
+			* {
+				box-sizing: border-box;
+			}
+			[hidden] {
+				display: none !important;
+			}
+			body {
+				margin: 0;
+				height: 100vh;
+				display: grid;
+				grid-template-columns: 260px minmax(480px, 1fr);
+				background: var(--bg);
+				overflow: hidden;
+			}
+			body.with-preview {
+				grid-template-columns: 260px minmax(480px, 1fr) minmax(380px, 0.9fr);
+			}
+			body:not(.with-preview) .preview-pane {
+				display: none;
+			}
+			button {
+				font: inherit;
+				font-size: 0.9em;
+				cursor: pointer;
+				border: 1px solid var(--line);
+				background: var(--panel);
+				border-radius: 6px;
+				padding: 0.3em 0.75em;
+				color: var(--text);
+			}
+			button:hover {
+				border-color: #c7cbd3;
+			}
+			button.primary {
+				background: var(--accent);
+				border-color: var(--accent);
+				color: white;
+			}
+			button:disabled {
+				opacity: 0.5;
+				cursor: default;
+			}
+
+			/* Sidebar */
+			.sidebar {
+				border-right: 1px solid var(--line);
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+			}
+			.sidebar-head {
+				display: flex;
+				justify-content: space-between;
+				align-items: center;
+				padding: 0.8em;
+				border-bottom: 1px solid var(--line);
+			}
+			.home {
+				font-weight: 700;
+				color: var(--text);
+				text-decoration: none;
+			}
+			.lists {
+				overflow-y: auto;
+				padding: 0.4em 0.5em 2em;
+			}
+			.lists h3 {
+				margin: 1em 0.4em 0.4em;
+				font-size: 0.72em;
+				text-transform: uppercase;
+				letter-spacing: 0.06em;
+				color: var(--muted);
+			}
+			.count {
+				font-weight: 400;
+			}
+			.lists ul {
+				list-style: none;
+				margin: 0;
+				padding: 0;
+			}
+			.lists li a {
+				display: block;
+				padding: 0.5em 0.6em;
+				border-radius: 6px;
+				color: var(--text);
+				text-decoration: none;
+				font-size: 0.9em;
+				line-height: 1.35;
+			}
+			.lists li a:hover {
+				background: #f0f1f4;
+			}
+			.lists li a.active {
+				background: #e8ebff;
+			}
+			.lists small {
+				display: block;
+				margin-top: 0.15em;
+				color: var(--muted);
+				font-size: 0.78em;
+			}
+			.lists small.overdue {
+				color: var(--danger);
+			}
+			.lists small.soon {
+				color: var(--warn);
+			}
+			.lists .none {
+				padding: 0.3em 0.6em;
+				color: var(--muted);
+				font-size: 0.85em;
+			}
+
+			/* Editor */
+			.editor-pane {
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+				background: var(--panel);
+				border-right: 1px solid var(--line);
+			}
+			#editor-wrap:not([hidden]) {
+				display: flex;
+				flex-direction: column;
+				flex: 1;
+				min-height: 0;
+			}
+			.empty {
+				margin: auto;
+				color: var(--muted);
+			}
+			.fields {
+				padding: 1em 1.6em 0.7em;
+				border-bottom: 1px solid var(--line);
+			}
+			.fields input:not([type]) {
+				font: inherit;
+				border: none;
+				outline: none;
+				width: 100%;
+				color: var(--text);
+				background: transparent;
+			}
+			.title-input {
+				font-size: 1.8em !important;
+				font-weight: 700;
+			}
+			.description-input {
+				color: var(--muted) !important;
+				margin: 0.25em 0 0.7em;
+			}
+			.meta {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 0.9em;
+				font-size: 0.85em;
+				color: var(--muted);
+			}
+			.meta label {
+				display: flex;
+				align-items: center;
+				gap: 0.4em;
+			}
+			.meta input[type='date'],
+			dialog input {
+				font: inherit;
+				border: 1px solid var(--line);
+				border-radius: 6px;
+				padding: 0.2em 0.4em;
+				color: var(--text);
+			}
+			.state {
+				font-size: 0.85em;
+				font-weight: 600;
+				padding: 0.1em 0.55em;
+				border-radius: 999px;
+			}
+			.state.draft {
+				background: #fff3c4;
+				color: #7a5d00;
+			}
+			.state.live {
+				background: #dcfce7;
+				color: #166534;
+			}
+			.spacer {
+				flex: 1;
+			}
+			#open-post {
+				color: var(--muted);
+			}
+			.status.error {
+				color: var(--danger);
+			}
+			.mdx-note {
+				margin: 0;
+				padding: 0.7em 1.6em;
+				background: #fff7e6;
+				color: #7a4b00;
+				font-size: 0.85em;
+				border-bottom: 1px solid var(--line);
+			}
+
+			#editor {
+				flex: 1;
+				min-height: 0;
+				overflow-y: auto;
+			}
+			#editor .milkdown {
+				--crepe-font-default: Georgia, 'Iowan Old Style', serif;
+				--crepe-color-primary: var(--accent);
+				max-width: 820px;
+				margin: 0 auto;
+			}
+			#editor .milkdown .ProseMirror {
+				padding: 1.5em 4.5em 40vh;
+				font-size: 18px;
+			}
+			#editor .milkdown-top-bar {
+				position: sticky;
+				top: 0;
+				z-index: 5;
+			}
+
+			/* Preview */
+			.preview-pane {
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+			}
+			.preview-head {
+				display: flex;
+				gap: 0.6em;
+				align-items: baseline;
+				padding: 0.6em 1em;
+				font-size: 0.8em;
+				font-weight: 600;
+				border-bottom: 1px solid var(--line);
+			}
+			.preview-head .hint {
+				color: var(--muted);
+				font-weight: 400;
+			}
+			#preview {
+				flex: 1;
+				width: 100%;
+				border: none;
+				background: white;
+			}
+
+			/* New post dialog */
+			dialog {
+				border: none;
+				border-radius: 12px;
+				padding: 1.4em 1.6em;
+				width: min(460px, 92vw);
+				box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+			}
+			dialog::backdrop {
+				background: rgba(15, 18, 25, 0.35);
+			}
+			dialog h2 {
+				margin: 0 0 0.8em;
+				font-size: 1.2em;
+			}
+			dialog label {
+				display: block;
+				margin-bottom: 0.9em;
+				font-size: 0.85em;
+				color: var(--muted);
+			}
+			dialog input {
+				display: block;
+				width: 100%;
+				margin-top: 0.3em;
+				padding: 0.45em 0.6em;
+				font-size: 1.05em;
+			}
+			.optional {
+				font-weight: 400;
+				opacity: 0.8;
+			}
+			.dialog-hint {
+				font-size: 0.8em;
+				color: var(--muted);
+			}
+			.dialog-actions {
+				display: flex;
+				justify-content: flex-end;
+				gap: 0.5em;
+			}
+
+			.toast {
+				position: fixed;
+				bottom: 1.2em;
+				left: 50%;
+				transform: translateX(-50%);
+				max-width: 640px;
+				padding: 0.7em 1em;
+				border-radius: 8px;
+				background: #1f2430;
+				color: white;
+				font-size: 0.85em;
+				white-space: pre-wrap;
+				box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+				z-index: 50;
+			}
+			.toast.error {
+				background: var(--danger);
+			}
+		</style>
+	</body>
+</html>

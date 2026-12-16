@@ -19,3 +19,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0003](decisions/0003-domain.md) | Domain name: gotpagar.dev or .com | Deferred: launch on the host's subdomain first (ASH-40) |
 | [0004](decisions/0004-comments-and-analytics.md) | giscus for comments, Cloudflare Web Analytics | Proposed (ASH-46) |
 | [0005](decisions/0005-launch-host.md) | Launch on GitHub Pages at ashutoshgotpagar.github.io | Accepted |
+| [0006](decisions/0006-local-writer-page.md) | Write posts in a local /write page with a WYSIWYG editor | Accepted |

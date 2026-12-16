@@ -3,11 +3,13 @@
 import mdx from '@astrojs/mdx';
 import sitemap from '@astrojs/sitemap';
 import { defineConfig, fontProviders } from 'astro/config';
+import writer from './src/writer/integration';
 
 // https://astro.build/config
 export default defineConfig({
 	site: 'https://ashutoshgotpagar.github.io',
-	integrations: [mdx(), sitemap()],
+	// writer() adds the /write page in `bun run dev` only; it is not part of the built site.
+	integrations: [mdx(), sitemap(), writer()],
 	fonts: [
 		{
 			provider: fontProviders.local(),

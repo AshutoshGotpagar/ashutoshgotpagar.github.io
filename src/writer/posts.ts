@@ -1,0 +1,191 @@
+// File helpers for blog posts, shared by the /write page (dev only) and `bun run new`.
+// Runs in Node/Bun only; never imported by site pages.
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { parseDocument } from 'yaml';
+
+export const BLOG_DIR = 'src/content/blog';
+export const ASSETS_DIR = 'src/assets/blog';
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg'];
+
+export interface PostData {
+	title: string;
+	description: string;
+	/** Publish date for published posts; creation date for drafts. */
+	pubDate: string;
+	/** Estimated publish date for drafts (YYYY-MM-DD), or '' when not set. */
+	plannedDate: string;
+	draft: boolean;
+}
+
+export interface PostSummary extends PostData {
+	slug: string;
+	ext: string;
+}
+
+export function slugify(title: string): string {
+	return title
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[̀-ͯ]/g, '')
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-|-$/g, '');
+}
+
+export class HttpError extends Error {
+	constructor(
+		public status: number,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+export function assertSlug(slug: string | null | undefined): string {
+	if (!slug || !SLUG_RE.test(slug)) throw new HttpError(400, `Invalid post slug: ${slug}`);
+	return slug;
+}
+
+export function today(): string {
+	return new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
+}
+
+function isDate(value: unknown): value is string {
+	return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/** Splits a post file into its YAML frontmatter and Markdown body. */
+function split(source: string): { yaml: string; body: string } {
+	const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+	if (!match) return { yaml: '', body: source };
+	return { yaml: match[1], body: match[2].replace(/^\r?\n/, '') };
+}
+
+function dateString(value: unknown, fallback = ''): string {
+	if (value instanceof Date) return value.toISOString().slice(0, 10);
+	if (typeof value === 'string' && value) {
+		const d = new Date(value);
+		return Number.isNaN(d.valueOf()) ? value : d.toLocaleDateString('en-CA');
+	}
+	return fallback;
+}
+
+export class Posts {
+	constructor(private root: string) {}
+
+	private blogDir() {
+		return path.join(this.root, BLOG_DIR);
+	}
+
+	/** Absolute path of an existing post (.md or .mdx), or null. */
+	file(slug: string): string | null {
+		for (const ext of ['.md', '.mdx']) {
+			const file = path.join(this.blogDir(), `${slug}${ext}`);
+			if (existsSync(file)) return file;
+		}
+		return null;
+	}
+
+	assetsDir(slug: string): string {
+		return path.join(this.root, ASSETS_DIR, slug);
+	}
+
+	async list(): Promise<PostSummary[]> {
+		const files = (await fs.readdir(this.blogDir())).filter((f) => /\.mdx?$/.test(f));
+		return Promise.all(
+			files.map(async (f) => {
+				const slug = f.replace(/\.mdx?$/, '');
+				const { data, ext } = await this.read(slug);
+				return { slug, ext, ...data };
+			}),
+		);
+	}
+
+	async read(slug: string): Promise<{ data: PostData; body: string; ext: string }> {
+		const file = this.file(slug);
+		if (!file) throw new HttpError(404, `No post named ${slug}`);
+		const { yaml, body } = split(await fs.readFile(file, 'utf8'));
+		const fm = (parseDocument(yaml).toJS() ?? {}) as Record<string, unknown>;
+		return {
+			data: {
+				title: String(fm.title ?? ''),
+				description: String(fm.description ?? ''),
+				pubDate: dateString(fm.pubDate, today()),
+				plannedDate: dateString(fm.plannedDate),
+				draft: fm.draft === true,
+			},
+			body,
+			ext: path.extname(file),
+		};
+	}
+
+	/**
+	 * Updates frontmatter fields (keeping other keys and comments) and optionally the body.
+	 * An empty plannedDate removes the key.
+	 */
+	async write(slug: string, data: Partial<PostData>, body?: string): Promise<void> {
+		const file = this.file(slug);
+		if (!file) throw new HttpError(404, `No post named ${slug}`);
+		const current = split(await fs.readFile(file, 'utf8'));
+		const doc = parseDocument(current.yaml);
+		if (data.title !== undefined) doc.set('title', String(data.title));
+		if (data.description !== undefined) doc.set('description', String(data.description));
+		if (data.pubDate !== undefined && isDate(data.pubDate)) doc.set('pubDate', data.pubDate);
+		if (data.plannedDate !== undefined) {
+			if (isDate(data.plannedDate)) doc.set('plannedDate', data.plannedDate);
+			else doc.delete('plannedDate');
+		}
+		if (data.draft !== undefined) doc.set('draft', Boolean(data.draft));
+		const text = `---\n${doc.toString()}---\n\n${(body ?? current.body).replace(/^\s+/, '')}`;
+		await fs.writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+	}
+
+	async create(title: string, description = '', plannedDate = ''): Promise<string> {
+		const slug = slugify(title);
+		if (!slug) throw new HttpError(400, 'Give the post a title with at least one letter or number.');
+		if (this.file(slug)) throw new HttpError(409, `A post named "${slug}" already exists.`);
+		const lines = [
+			'---',
+			`title: ${JSON.stringify(title)}`,
+			`description: ${JSON.stringify(description)}`,
+			`pubDate: '${today()}'`,
+			...(isDate(plannedDate) ? [`plannedDate: '${plannedDate}'`] : []),
+			'draft: true',
+			'---',
+			'',
+			'',
+		];
+		await fs.writeFile(path.join(this.blogDir(), `${slug}.md`), lines.join('\n'));
+		return slug;
+	}
+
+	/** Marks a post as published today. */
+	async markPublished(slug: string): Promise<void> {
+		await this.write(slug, { draft: false, pubDate: today(), plannedDate: '' });
+	}
+
+	/** Saves an image for a post and returns its path relative to the post file. */
+	async saveImage(slug: string, name: string, bytes: Buffer): Promise<string> {
+		const ext = (path.extname(name).toLowerCase() || '.png').replace(/[^.a-z0-9]/g, '');
+		if (!IMAGE_EXTS.includes(ext)) throw new HttpError(400, `Unsupported image type: ${ext}`);
+		const base = slugify(path.basename(name, path.extname(name))) || 'image';
+		const fileName = `${base}-${Date.now().toString(36)}${ext}`;
+		const dir = this.assetsDir(slug);
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(path.join(dir, fileName), bytes);
+		return `../../assets/blog/${slug}/${fileName}`;
+	}
+
+	/** Resolves an image path as written in a post (relative to the post file) for the editor to display. */
+	async readImage(src: string): Promise<{ bytes: Buffer; type: string }> {
+		const file = path.resolve(this.blogDir(), src);
+		const assetsRoot = path.join(this.root, 'src', 'assets') + path.sep;
+		const ext = path.extname(file).toLowerCase();
+		if (!file.startsWith(assetsRoot) || !IMAGE_EXTS.includes(ext)) throw new HttpError(400, 'Not an image in src/assets');
+		const type = ext === '.svg' ? 'image/svg+xml' : `image/${ext === '.jpg' ? 'jpeg' : ext.slice(1)}`;
+		return { bytes: await fs.readFile(file), type };
+	}
+}

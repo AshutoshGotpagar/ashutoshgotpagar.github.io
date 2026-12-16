@@ -1,0 +1,181 @@
+// Local writing tool. Adds the /write page and a small file API to the dev server only.
+// Nothing here is part of `astro build`, so the live site has no /write page.
+import { execFile } from 'node:child_process';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { AstroIntegration } from 'astro';
+import type { ViteDevServer } from 'vite';
+import { HttpError, Posts, assertSlug } from './posts';
+
+const run = promisify(execFile);
+const MAX_BODY = 25 * 1024 * 1024;
+
+export default function writer(): AstroIntegration {
+	let root = '';
+	return {
+		name: 'local-writer',
+		hooks: {
+			'astro:config:setup': ({ command, config, injectRoute }) => {
+				root = fileURLToPath(config.root);
+				if (command !== 'dev') return;
+				injectRoute({ pattern: '/write', entrypoint: new URL('./Write.astro', import.meta.url) });
+			},
+			'astro:server:setup': ({ server, logger }) => {
+				const posts = new Posts(root);
+				scopeReloads(server);
+				server.middlewares.use('/__writer', (req, res) => {
+					const slug = new URL(req.url ?? '/', 'http://localhost').searchParams.get('slug');
+					if (req.method !== 'GET' && slug) lastWrite = { slug, at: Date.now() };
+					handle(req, res, posts, root).catch((err) => {
+						const status = err instanceof HttpError ? err.status : 500;
+						if (status === 500) logger.error(String(err?.stack ?? err));
+						send(res, status, { error: err?.message ?? String(err) });
+					});
+				});
+				logger.info('Writing page ready at /write');
+			},
+		},
+	};
+}
+
+/** The post the writer last changed, so the reload it causes can be aimed at that post only. */
+let lastWrite = { slug: '', at: 0 };
+
+/**
+ * When a post file changes, the dev server tells every open tab to fully reload, which
+ * would reload the /write page on each autosave and lose the cursor. For changes the
+ * writer just made, aim the reload at the post's own page instead: the preview iframe
+ * (and any tab showing that post) reloads, and /write stays put.
+ */
+function scopeReloads(server: ViteDevServer) {
+	const channels = new Set([server.environments?.client?.hot, server.ws].filter(Boolean));
+	for (const channel of channels) {
+		const original = channel.send.bind(channel);
+		channel.send = ((payload: any, ...rest: any[]) => {
+			if (
+				payload?.type === 'full-reload' &&
+				(!payload.path || payload.path === '*') &&
+				lastWrite.slug &&
+				Date.now() - lastWrite.at < 5000
+			) {
+				payload = { ...payload, path: `/blog/${lastWrite.slug}/index.html` };
+			}
+			return original(payload, ...rest);
+		}) as typeof channel.send;
+	}
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, root: string) {
+	const url = new URL(req.url ?? '/', 'http://localhost');
+	const route = `${req.method} ${url.pathname}`;
+	const slug = () => assertSlug(url.searchParams.get('slug'));
+
+	switch (route) {
+		case 'GET /posts':
+			return send(res, 200, await posts.list());
+
+		case 'GET /post':
+			return send(res, 200, await posts.read(slug()));
+
+		case 'PUT /post': {
+			const { data, body } = JSON.parse((await readBody(req)).toString('utf8'));
+			await posts.write(slug(), data ?? {}, typeof body === 'string' ? body : undefined);
+			return send(res, 200, { ok: true });
+		}
+
+		case 'POST /new': {
+			const { title, description, plannedDate } = JSON.parse((await readBody(req)).toString('utf8'));
+			const created = await posts.create(
+				String(title ?? '').trim(),
+				String(description ?? '').trim(),
+				String(plannedDate ?? ''),
+			);
+			return send(res, 200, { slug: created });
+		}
+
+		case 'POST /image': {
+			const name = url.searchParams.get('name') ?? 'image.png';
+			const s = slug();
+			if (!posts.file(s)) throw new HttpError(404, `No post named ${s}`);
+			return send(res, 200, { src: await posts.saveImage(s, name, await readBody(req)) });
+		}
+
+		case 'GET /image': {
+			const { bytes, type } = await posts.readImage(url.searchParams.get('src') ?? '');
+			res.setHeader('Content-Type', type);
+			res.setHeader('Cache-Control', 'no-store');
+			return res.end(bytes);
+		}
+
+		case 'POST /publish':
+			return send(res, 200, await publish(slug(), posts, root));
+
+		default:
+			throw new HttpError(404, `Unknown writer route: ${route}`);
+	}
+}
+
+/** Marks the post as published, then commits and pushes only that post and its images. */
+async function publish(slug: string, posts: Posts, root: string) {
+	const git = (...args: string[]) => run('git', args, { cwd: root });
+	const branch = (await git('branch', '--show-current')).stdout.trim();
+	if (branch !== 'main') {
+		throw new HttpError(409, `Publishing pushes to main, but the repo is on "${branch}". Switch to main first.`);
+	}
+
+	const { data } = await posts.read(slug);
+	if (data.draft) await posts.markPublished(slug); // draft: false, pubDate: today, no plannedDate
+
+	const file = path.relative(root, posts.file(slug)!);
+	const paths = [file];
+	const assets = path.relative(root, posts.assetsDir(slug));
+	if ((await git('ls-files', '--others', '--cached', '--', assets)).stdout.trim()) paths.push(assets);
+
+	await git('add', '--', ...paths);
+	const staged = (await git('diff', '--cached', '--name-only', '--', ...paths)).stdout.trim();
+	const log: string[] = [];
+	if (staged) {
+		const verb = data.draft ? 'Publish' : 'Update';
+		await git('commit', '-m', `${verb} post: ${data.title}`, '--', ...paths);
+		log.push(`Committed ${staged.split('\n').length} file(s).`);
+	} else {
+		log.push('Nothing new to commit.');
+	}
+
+	const ahead = (await git('rev-list', '--count', '@{u}..HEAD').catch(() => ({ stdout: '1' }))).stdout.trim();
+	if (ahead !== '0') {
+		const out = await git('push');
+		log.push((out.stderr || out.stdout).trim() || 'Pushed.');
+	} else {
+		log.push('Already pushed.');
+	}
+	return { ok: true, log, url: `/blog/${slug}/` };
+}
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		let size = 0;
+		req.on('data', (chunk: Buffer) => {
+			size += chunk.length;
+			if (size > MAX_BODY) {
+				reject(new HttpError(413, 'File too large (max 25 MB).'));
+				req.destroy();
+				return;
+			}
+			chunks.push(chunk);
+		});
+		req.on('end', () => resolve(Buffer.concat(chunks)));
+		req.on('error', reject);
+	});
+}
+
+function send(res: ServerResponse, status: number, body: unknown) {
+	if (res.headersSent) return;
+	res.statusCode = status;
+	res.setHeader('Content-Type', 'application/json');
+	res.setHeader('Cache-Control', 'no-store');
+	res.end(JSON.stringify(body));
+}
