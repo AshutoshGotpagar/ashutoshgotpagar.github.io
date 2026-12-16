@@ -1,0 +1,91 @@
+// A fake Anthropic API for testing the writer's Claude features without credentials.
+// Speaks the real /v1/messages SSE stream format and logs every request it gets.
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+
+const PORT = Number(process.argv[2] ?? 4499);
+const LOG = process.argv[3] ?? '/tmp/fake-anthropic.jsonl';
+writeFileSync(LOG, '');
+let n = 0;
+
+const sse = (res, type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function stream(res, blocks, stopReason) {
+	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+	sse(res, 'message_start', {
+		message: { id: `msg_${++n}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null,
+			usage: { input_tokens: 1200, output_tokens: 1, cache_creation_input_tokens: 900, cache_read_input_tokens: 0 } },
+	});
+	let i = 0;
+	for (const b of blocks) {
+		if (b.type === 'text') {
+			sse(res, 'content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+			for (const word of b.text.match(/\S+\s*/g)) {
+				sse(res, 'content_block_delta', { index: i, delta: { type: 'text_delta', text: word } });
+				await sleep(15);
+			}
+		} else {
+			sse(res, 'content_block_start', { index: i, content_block: { type: 'tool_use', id: `toolu_${n}_${i}`, name: b.name, input: {} } });
+			const json = JSON.stringify(b.input);
+			for (let k = 0; k < json.length; k += 20) {
+				sse(res, 'content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: json.slice(k, k + 20) } });
+			}
+		}
+		sse(res, 'content_block_stop', { index: i++ });
+	}
+	sse(res, 'message_delta', { delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 150 } });
+	sse(res, 'message_stop', {});
+	res.end();
+}
+
+const text = (t) => ({ type: 'text', text: t });
+const tool = (name, input) => ({ type: 'tool_use', name, input });
+
+createServer(async (req, res) => {
+	const url = new URL(req.url, 'http://x');
+	const chunks = [];
+	for await (const c of req) chunks.push(c);
+	const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+	appendFileSync(LOG, JSON.stringify({ method: req.method, path: url.pathname + url.search, headers: { beta: req.headers['anthropic-beta'], keys: Object.keys(req.headers).join(','), auth: !!(req.headers['x-api-key'] || req.headers.authorization) }, body }) + '\n');
+
+	if (url.pathname === '/v1/models') {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		return res.end(JSON.stringify({ data: [{ id: 'claude-opus-5-5', type: 'model', display_name: 'Claude Opus 5.5', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: 'claude-opus-5-5', last_id: 'claude-opus-5-5' }));
+	}
+	if (!url.pathname.startsWith('/v1/messages')) {
+		res.writeHead(404);
+		return res.end();
+	}
+
+	const last = body.messages.at(-1);
+	const lastText = typeof last.content === 'string' ? last.content : last.content.map((c) => c.text ?? '').join('\n');
+	const afterTools = Array.isArray(last.content) && last.content.some((c) => c.type === 'tool_result');
+
+	if (!body.tools) {
+		// Inline rewrite: return a replacement for the selection.
+		const sel = lastText.match(/<selection>\n([\s\S]*?)\n<\/selection>/)?.[1];
+		return stream(res, [text(sel ? 'It was easier than I expected.' : 'A brand new sentence from Claude.')], 'end_turn');
+	}
+	if (afterTools) return stream(res, [text('Overall: a solid start. Tighten the opening and back up the numbers.')], 'end_turn');
+	if (lastText.includes('Review this draft')) {
+		return stream(res, [
+			text('Two things stand out.'),
+			tool('suggest_edit', { quote: 'It was honestly really quite a lot easier than I expected it to be.', replacement: 'It was **easier** than I expected.', reason: 'Cuts four filler words.' }),
+			tool('comment', { quote: 'The build takes 2 seconds.', note: 'Compared to what? Say what the old build took.' }),
+		], 'tool_use');
+	}
+	if (lastText.includes('Suggest titles')) {
+		return stream(res, [
+			tool('set_field', { field: 'title', options: ['Moving my site to Astro in a weekend', 'Astro, two seconds at a time'] }),
+		], 'tool_use');
+	}
+	if (lastText.includes('Suggest an outline')) {
+		return stream(res, [
+			tool('insert_text', { after: 'The build takes 2 seconds.', markdown: '## Why I moved\n\nNotes: what annoyed me about the old setup.\n\n## What broke' }),
+		], 'tool_use');
+	}
+	const feedback = lastText.includes('<card_feedback>') ? ' I see you applied my edit.' : '';
+	const unchanged = lastText.includes('(unchanged since my last message)') ? ' (post unchanged)' : '';
+	return stream(res, [text(`Here is a **reply** with a list:${feedback}${unchanged}\n\n- one\n- two`)], 'end_turn');
+}).listen(PORT, () => console.log(`fake Anthropic API on :${PORT}`));

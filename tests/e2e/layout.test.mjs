@@ -1,0 +1,121 @@
+// Layout and interaction checks for /write at laptop, monitor and half-screen widths. No Claude calls.
+// Uses a made-up post and chat (fixture.mjs), created at the start and deleted at the end.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { OUT as OUT_ROOT, launch, navigate, sleep } from './browser.mjs';
+import { FIRST_PARAGRAPH, SLUG, TITLE, removeFixture, setupFixture } from './fixture.mjs';
+
+// Run against the dev server you already have (one server per project: don't start a second).
+const BASE = process.env.E2E_BASE || 'http://localhost:4321';
+const OUT = join(OUT_ROOT, 'layout');
+mkdirSync(OUT, { recursive: true });
+setupFixture();
+process.on('exit', removeFixture);
+const b = await launch({ port: 9390, width: 1600, height: 1000 });
+const { page } = b;
+await page.send('Runtime.enable');
+await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+const errs = [];
+page.on('Runtime.exceptionThrown', (p) => errs.push(p.exceptionDetails?.exception?.description?.slice(0, 300)));
+const js = async (e) => (await page.send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true })).result.value;
+const key = async (k, code, mods = 0, vk = 0) => { await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, modifiers: mods, windowsVirtualKeyCode: vk }); await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, modifiers: mods, windowsVirtualKeyCode: vk }); };
+const size = (w, h) => page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+const shot = async (n) => { const { data } = await page.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(`${OUT}/${n}.png`, Buffer.from(data, 'base64')); };
+let fails = 0;
+const ok = (c, l) => { if (!c) fails++; console.log(`${c ? 'PASS' : 'FAIL'}  ${l}`); };
+
+await size(1512, 750);
+await navigate(page, `${BASE}/write`); await js('localStorage.clear()');
+await navigate(page, `${BASE}/write?post=${SLUG}`); await sleep(3000);
+ok(await js(`!document.body.classList.contains('no-post')`), 'opening a post clears the empty state');
+ok((await js(`document.body.dataset.pane`)) === 'preview', 'preview panel open by default on the laptop');
+ok(await js(`document.getElementById('preview').src.endsWith('/blog/${SLUG}/')`), 'preview shows the post');
+ok((await js(`document.getElementById('seg-preview').getAttribute('aria-pressed')`)) === 'true', 'segmented control marks Preview as open');
+await js(`document.getElementById('seg-preview').click()`); await sleep(300);
+ok((await js(`document.body.dataset.pane`)) === 'none', 'clicking the open panel closes it');
+ok((await js(`localStorage.getItem('writer:pane')`)) === 'none', 'closed panel is remembered');
+await js(`document.getElementById('seg-claude').click()`); await sleep(1200);
+ok((await js(`document.body.dataset.pane`)) === 'claude', 'Claude opens from the segmented control');
+ok(await js(`document.querySelectorAll('#claude-log .card').length > 3`), 'chat with cards loads in the panel');
+const logAtBottom = await js(`(() => { const l = document.getElementById('claude-log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 40; })()`);
+ok(logAtBottom, 'chat opens scrolled to the latest message');
+await js(`document.getElementById('pane-close').click()`); await sleep(300);
+ok((await js(`document.body.dataset.pane`)) === 'none', 'the × closes the panel');
+await js(`document.getElementById('seg-claude').click()`); await sleep(800);
+
+// composer
+await js(`(() => { const t = document.getElementById('claude-input'); t.focus(); t.value = 'line\\n'.repeat(6); t.dispatchEvent(new Event('input')); })()`);
+const h = await js(`document.getElementById('claude-input').offsetHeight`);
+ok(h > 90, `message box grows with its text (${h}px)`);
+await js(`(() => { const t = document.getElementById('claude-input'); t.value = ''; t.dispatchEvent(new Event('input')); })()`);
+ok((await js(`document.getElementById('claude-input').offsetHeight`)) < 50, 'and shrinks back when cleared');
+
+// list toggle on wide screens
+await js(`document.getElementById('list-toggle').click()`); await sleep(300);
+ok((await js(`document.body.dataset.list`)) === 'closed', 'list hides on the laptop');
+await js(`document.getElementById('list-toggle').click()`); await sleep(300);
+ok((await js(`document.body.dataset.list`)) === 'open', 'and comes back');
+
+// focus mode
+await js(`document.querySelector('#editor .ProseMirror').focus()`);
+await key('.', 'Period', 2, 190); await sleep(300);
+ok((await js(`document.body.dataset.list + '/' + document.body.dataset.pane`)) === 'closed/none', 'Ctrl+. hides the list and the panel');
+await key('.', 'Period', 2, 190); await sleep(300);
+ok((await js(`document.body.dataset.list + '/' + document.body.dataset.pane`)) === 'open/claude', 'Ctrl+. again restores them');
+
+// editing + autosave still work in the new scroller
+await js(`(() => { const p = document.querySelector('#editor .ProseMirror p'); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.querySelector('#editor .ProseMirror').focus(); })()`);
+await page.send('Input.insertText', { text: ' XYZ' }); await sleep(1600);
+const saved = await js(`fetch('/__writer/post?slug=${SLUG}').then(r => r.json()).then(j => j.body.includes(${JSON.stringify(FIRST_PARAGRAPH + ' XYZ')}))`);
+ok(saved, 'typing in the editor autosaves');
+ok(/Saved/.test(await js(`document.getElementById('status').textContent`)), 'app bar shows "Saved"');
+await js(`(() => { const t = document.getElementById('title'); t.value = ${JSON.stringify(TITLE + ' 2')}; t.dispatchEvent(new Event('input')); })()`); await sleep(1400);
+ok(await js(`fetch('/__writer/post?slug=${SLUG}').then(r => r.json()).then(j => j.data.title.endsWith(' 2'))`), 'title edits save');
+
+// Ctrl+J opens Claude's inline menu (no call is made until an option is chosen)
+await js(`(() => { const p = document.querySelector('#editor .ProseMirror p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.querySelector('#editor .ProseMirror').focus(); })()`);
+await sleep(200);
+await key('j', 'KeyJ', 2, 74); await sleep(600);
+ok(await js(`!!document.querySelector('.milkdown-ai-instruction [role=option]')`), 'Ctrl+J opens the inline Claude menu');
+await shot('ctrlj');
+await key('Escape', 'Escape', 0, 27); await sleep(300);
+
+// slash menu position in the new scroller
+await js(`document.getElementById('editor-wrap').scrollTop = 600`); await sleep(200);
+await js(`(() => { const ps = [...document.querySelectorAll('#editor .ProseMirror p')]; const p = ps[6]; const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`);
+await page.send('Input.insertText', { text: '\n' }); await sleep(100);
+await key('Enter', 'Enter', 0, 13); await sleep(200);
+await page.send('Input.insertText', { text: '/' }); await sleep(600);
+const slash = await js(`(() => { const m = document.querySelector('.milkdown-slash-menu'); if (!m || getComputedStyle(m).display === 'none') return null; const r = m.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight }; })()`);
+ok(slash && slash.top >= 48 && slash.top < slash.h, `slash menu appears on screen (${JSON.stringify(slash)})`);
+await shot('slash');
+await key('Escape', 'Escape', 0, 27); await key('Backspace', 'Backspace', 0, 8); await sleep(200);
+
+// new chat confirm (cancel)
+await js(`document.getElementById('claude-new').click()`); await sleep(300);
+ok(await js(`document.getElementById('confirm-dialog').open && document.getElementById('confirm-ok').classList.contains('danger')`), 'New chat asks first, with a red delete button');
+await shot('newchat');
+await js(`document.getElementById('confirm-cancel').click()`); await sleep(300);
+ok(await js(`document.querySelectorAll('#claude-log .card').length > 3`), 'cancelling keeps the chat');
+
+// narrow window: drawer + overlay behaviour
+await size(746, 750); await sleep(500);
+ok((await js(`document.body.dataset.list + '/' + document.body.dataset.pane`)) === 'closed/none', 'half width: editor only, list and panel closed');
+await js(`document.getElementById('list-toggle').click()`); await sleep(300);
+ok((await js(`document.body.dataset.list`)) === 'drawer' && !(await js(`document.getElementById('scrim').hidden`)), 'list opens as a drawer with a scrim');
+await key('Escape', 'Escape', 0, 27); await sleep(300);
+ok((await js(`document.body.dataset.list`)) === 'closed', 'Esc closes the drawer');
+await js(`document.getElementById('list-toggle').click()`); await sleep(300);
+await js(`[...document.querySelectorAll('#pending-list a')].find(a => !a.href.includes(${JSON.stringify(SLUG)})).click()`); await sleep(2000);
+ok((await js(`document.body.dataset.list`)) === 'closed', 'choosing a post closes the drawer');
+await js(`document.getElementById('seg-claude').click()`); await sleep(600);
+ok((await js(`document.body.dataset.pane`)) === 'claude', 'Claude opens over the editor');
+await js(`document.getElementById('list-toggle').click()`); await sleep(300);
+ok((await js(`document.body.dataset.list + '/' + document.body.dataset.pane`)) === 'drawer/none', 'opening the list closes the overlay panel');
+await key('Escape', 'Escape', 0, 27); await sleep(200);
+await size(1512, 750); await sleep(500);
+ok((await js(`document.body.dataset.list`)) === 'open' && (await js(`document.body.dataset.pane`)) === 'claude', 'widening the window restores the remembered layout');
+
+console.log(`\n${fails} failed; page errors:`, JSON.stringify(errs));
+await b.close();
+process.exit(fails || errs.length ? 1 : 0);

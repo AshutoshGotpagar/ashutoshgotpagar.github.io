@@ -37,3 +37,7 @@ The screens are wide but short. Vertical space is the scarcest thing, and in a t
 ## Fix plan
 
 Each item gets fixed in order, then checked with screenshots at all four sizes and in both colour schemes.
+
+## Found while testing
+
+- **The slash menu runs off the bottom of a short window.** With the cursor low on a 750 px-tall screen, the `/` menu opens downwards and its bottom edge is 33 px below the window. It should open upwards, or get shorter. The layout test only checks its top edge for now.

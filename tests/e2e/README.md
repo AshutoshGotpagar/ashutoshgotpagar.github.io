@@ -1,0 +1,48 @@
+# Browser tests for the writer
+
+Headless-Chromium tests for `/write`. They need nothing beyond `node` and the system Chromium.
+
+| Script | What it checks | Claude usage |
+|---|---|---|
+| `layout.test.mjs` | 30 layout and interaction checks at laptop and half-screen widths: panels, drawer, focus mode, autosave, Ctrl+J, slash menu, dialogs | none |
+| `screenshots.mjs [light\|dark] [size]` | Screenshots at laptop, monitor, third and half widths, to look at by eye | none |
+| `assistant.test.mjs` | 20 checks of the Claude panel and inline rewrite, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
+
+Screenshots go to `~/.cache/my-site-e2e/out/`. Each script exits non-zero if a check fails.
+
+## Running
+
+The layout test and screenshots use the dev server you already have running (`bun run dev` on :4321). Set `E2E_BASE` to use another one.
+
+```bash
+node tests/e2e/layout.test.mjs
+node tests/e2e/screenshots.mjs dark half
+```
+
+They create a made-up post and chat (`fixture.mjs`) and delete them at the end. Never use a real draft as a fixture: this repo is public.
+
+### Assistant test
+
+This test needs a dev server that talks to the fake API, not to your Claude login. Start both in capped scopes on spare ports, run the test, then stop them:
+
+```bash
+systemd-run --user --scope --unit=my-site-fake-api -p MemoryMax=256M -- node tests/e2e/fake-anthropic.mjs 4499 ~/.cache/my-site-e2e/fake.jsonl &
+WRITER_AI_BACKEND=api ANTHROPIC_BASE_URL=http://127.0.0.1:4499 ANTHROPIC_API_KEY=test-key \
+  systemd-run --user --scope --unit=my-site-dev-test -p MemoryMax=2G -p MemorySwapMax=512M -- ./node_modules/.bin/astro dev --port 4400 &
+E2E_BASE=http://localhost:4400 node tests/e2e/assistant.test.mjs
+systemctl --user stop my-site-dev-test.scope my-site-fake-api.scope
+```
+
+Astro allows one dev server per project folder, so run this from a second checkout (a git worktree), or stop your own server first.
+
+## Memory rules
+
+This laptop's `/tmp` is RAM, and on 2026-12-16 eight parallel test browsers filled it until the session was killed (`~/Projects/_system/docs/decisions/0004-memory-safe-testing.md`). `browser.mjs` prevents that:
+
+- **One browser at a time.** A second `launch()` fails while one is running. Run the scripts one after another, never in parallel.
+- **Capped.** Chromium runs in its own systemd scope with a 1 GB memory cap and a 10-minute limit. If it goes over, only the browser is killed. `E2E_MEMORY_MAX` and `E2E_MAX_SECONDS` change the limits.
+- **Light.** It runs the real binary, not Omarchy's wrapper, with no extensions (the system policy would install about 430 MB into each new profile), no GPU process and no D-Bus. Without D-Bus, Chromium can't move itself out of the capped scope.
+- **On disk, and cleaned up.** The profile and Chromium's temp files go in `~/.cache/my-site-e2e/profiles/<pid>` and are deleted when the test ends, however it ends. Anything a killed run leaves behind is swept up at the next start.
+- **Checks first.** It won't start with less than 1.5 GB of memory available, or with `/tmp` more than 70% full.
+
+Always import `launch` from `browser.mjs`. Never spawn `chromium` yourself.

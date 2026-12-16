@@ -18,7 +18,7 @@ Ashutosh Gotpagar's portfolio and blog. It shows the projects Ashutosh builds an
 | `bun run build` | Production build into `dist/`, without drafts. It must pass with no warnings. |
 | `bun run preview` | Serves `dist/` locally |
 
-**Verify visible changes:** run the site, then screenshot it at 1280 px and 390 px wide with `chromium --headless=new --screenshot=… --window-size=W,H <url>`, and look at the result.
+**Verify visible changes:** with the dev server running, use the browser tests in `tests/e2e/` (see its README): `node tests/e2e/screenshots.mjs` for screenshots to look at, and `node tests/e2e/layout.test.mjs` for the writer's layout. Never start `chromium` directly, and never run two browser tests at once: `/tmp` is RAM on this laptop, and that crashed the session once (`~/Projects/_system/docs/decisions/0004-memory-safe-testing.md`).
 
 ## Notes
 
@@ -35,8 +35,8 @@ Ashutosh Gotpagar's portfolio and blog. It shows the projects Ashutosh builds an
   - Publish refuses unless on `main`, sets `draft: false`, `pubDate: today` and removes `plannedDate`, then commits only the post and its `src/assets/blog/<slug>/` folder and pushes.
   - Claude assistant (ASH-48, decisions 0007 and 0008): `ai.ts` holds prompts, tools, voice context and the panel's conversation behind `/__writer/ai/*`. Two backends: `claude-code.ts` (default: `claude -p` on Ashutosh's Claude login, isolated from his Claude Code setup, with card tools from `cards-mcp.mjs`; panel chats may read the `SOURCES` folders, decision 0009) and `api-backend.ts` (`WRITER_AI_BACKEND=api`, Anthropic SDK). `assistant.ts` is the panel and the inline provider for Crepe's AI feature. Claude is an editor, not a ghostwriter: it proposes through tools (`suggest_edit`, `comment`, `insert_text`, `set_field`) shown as cards, and never changes the post itself. Keep conversation history append-only (Opus 5.5 rejects edited history). `docs/voice.md` and recent published posts are its voice context.
   - `patches/@milkdown%2Fprose@7.25.0.patch` makes Milkdown's diff word-level. Re-check it when upgrading Crepe.
-  - Test the UI against a fake API (`WRITER_AI_BACKEND=api` and `ANTHROPIC_BASE_URL` pointing at a server that streams scripted SSE replies, as ASH-48 did). Real calls on the Claude login count against his plan: keep them to a few smoke checks, and afterwards delete only your own test files: the test post, its `.writer/ai/<slug>.json` and its session `.jsonl` (id in that file's `state.sessionId`). Never delete `.writer/` or the sessions folder as a whole: they hold Ashutosh's live chats.
-  - Test changes with a headless-Chromium CDP script, the way ASH-47 was tested: create a post, type real key events, check the file, confirm `/write` didn't reload. Never click Publish on `main` in a test.
+  - Test the panel against the fake API with `tests/e2e/assistant.test.mjs` (README has the commands). Real calls on the Claude login count against his plan: keep them to a few smoke checks, and afterwards delete only your own test files: the test post, its `.writer/ai/<slug>.json` and its session `.jsonl` (id in that file's `state.sessionId`). Never delete `.writer/` or the sessions folder as a whole: they hold Ashutosh's live chats.
+  - Write new browser checks in `tests/e2e/`, on top of `browser.mjs`, using a made-up post (`fixture.mjs`), never a real draft: the repo is public. Never click Publish on `main` in a test.
 - **Performance:** ship no client-side JavaScript unless a page needs it, so the site stays fast.
 - **Astro docs:** https://docs.astro.build. Read the routing, content collections, components and styling guides before changing those areas.
 

@@ -1,0 +1,170 @@
+// End-to-end test of the Claude panel and inline rewrite on /write, against the fake API.
+// Makes no real Claude calls: the dev server must be started against fake-anthropic.mjs (see README).
+// Creates the post ai-test-post and its chat, and deletes both when it ends.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { OUT as OUT_ROOT, launch, navigate, sleep } from './browser.mjs';
+
+// Run against the dev server you already have (one server per project: don't start a second).
+const BASE = process.env.E2E_BASE || 'http://localhost:4321';
+const ROOT = new URL('../..', import.meta.url).pathname;
+const OUT = join(OUT_ROOT, 'assistant');
+mkdirSync(OUT, { recursive: true });
+const SLUG = 'ai-test-post';
+const POST = join(ROOT, 'src/content/blog', `${SLUG}.md`);
+const status = await fetch(`${BASE}/__writer/ai/status`).then((r) => r.json());
+if (status.backend !== 'api') {
+	console.error('Start the dev server with the fake API first (README: "Assistant test"). Refusing to spend real Claude usage.');
+	process.exit(2);
+}
+const api = (path, method, body) => fetch(`${BASE}/__writer${path}`, { method, body: body && JSON.stringify(body) });
+if (!existsSync(POST)) await api('/new', 'POST', { title: 'AI test post', description: 'Testing Claude', plannedDate: '' });
+await api(`/ai/thread?slug=${SLUG}`, 'DELETE');
+await api(`/post?slug=${SLUG}`, 'PUT', {
+	data: { title: 'AI test post', description: 'Testing Claude' },
+	body: 'I spent a weekend moving my site to Astro. It was honestly really quite a lot easier than I expected it to be.\n\nThe build takes 2 seconds.\n\nNext I want to add comments.\n',
+});
+const b = await launch({ width: 1600, height: 1000 });
+const { page } = b;
+await page.send('Runtime.enable');
+await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+const errors = [];
+page.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text));
+page.on('Runtime.consoleAPICalled', (p) => p.type === 'error' && errors.push(p.args.map((a) => a.value ?? a.description).join(' ')));
+await page.send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+const js = async (e) => {
+	const r = await page.send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+	if (r.exceptionDetails) throw new Error(`${e}\n→ ${r.exceptionDetails.exception?.description}`);
+	return r.result.value;
+};
+const shot = async (n) => {
+	const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+	writeFileSync(`${OUT}/${n}.png`, Buffer.from(data, 'base64'));
+};
+const waitFor = async (expr, label, ms = 8000) => {
+	for (let t = 0; t < ms; t += 100) {
+		if (await js(expr)) return true;
+		await sleep(100);
+	}
+	throw new Error(`timed out waiting for: ${label}`);
+};
+const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+const clickText = (sel, text) =>
+	js(`[...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.textContent.trim() === ${JSON.stringify(text)}).click()`);
+const editorText = () => js(`document.querySelector('#editor .ProseMirror').innerText`);
+let fails = 0;
+const ok = (cond, label) => {
+	if (!cond) fails++;
+	console.log(`${cond ? 'PASS' : 'FAIL'}  ${label}`);
+};
+const busyDone = () => waitFor(`!document.getElementById('claude').classList.contains('busy')`, 'reply finished');
+
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await js(`localStorage.clear()`); // start from the default layout every run
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await js(`localStorage.clear()`); // start from the default layout every run
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+
+// 1. Open the panel
+await click('#seg-claude');
+await sleep(500);
+ok(await js(`document.body.dataset.pane === 'claude' && !document.getElementById('claude-intro').hidden`), 'Claude tab opens with the intro');
+ok(await js(`document.getElementById('claude-setup').hidden`), 'no "not connected" notice when the API answers');
+await shot('c1-intro');
+
+// 2. Review → cards
+await clickText('#claude-actions button', 'Review draft');
+await waitFor(`document.querySelectorAll('#claude-log .card').length === 2`, 'two review cards');
+await busyDone();
+ok((await js(`document.querySelector('#claude-log .msg.user').textContent`)) === 'Review draft', 'chip shows as a short user message');
+ok(await js(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('Overall: a solid start'))`), 'Claude continues after the cards (tool loop)');
+await shot('c2-review');
+
+// 3. Apply the suggested edit
+await js(`[...document.querySelectorAll('#claude-log .card.suggest_edit button')].find(b => b.textContent === 'Apply').click()`);
+await sleep(300);
+const t1 = await editorText();
+ok(t1.includes('It was easier than I expected.') && !t1.includes('honestly really'), 'Apply rewrites the passage in the editor');
+ok(await js(`!!document.querySelector('#editor .ProseMirror strong')?.textContent.includes('easier')`), 'Markdown in the replacement keeps its formatting (bold)');
+ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied')`), 'card shows as applied');
+await sleep(1500);
+ok(readFileSync(POST, 'utf8').includes('It was **easier** than I expected.'), 'the change autosaves to the Markdown file');
+
+// 4. Show the comment's passage
+await js(`[...document.querySelectorAll('#claude-log .card.comment button')].find(b => b.textContent === 'Show').click()`);
+await sleep(200);
+ok((await js(`getSelection().toString()`)) === 'The build takes 2 seconds.', 'Show selects the quoted passage in the editor');
+
+// 5. Follow-up chat: Claude is told about the applied card; the selection is included
+await js(`document.getElementById('claude-input').focus()`);
+await sleep(100);
+ok(await js(`!document.getElementById('claude-selection').hidden`), 'the editor selection shows as a chip in the panel');
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'Thanks! What else?'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('I see you applied my edit'))`, 'feedback reply');
+await busyDone();
+ok(await js(`!!document.querySelector('#claude-log .msg.assistant li')`), 'replies render Markdown (list)');
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'And now?'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('(post unchanged)'))`, 'unchanged post marker');
+await busyDone();
+ok(true, 'an unchanged post is not sent again');
+
+// 6. Title options
+await clickText('#claude-actions button', 'Title & description');
+await waitFor(`!!document.querySelector('#claude-log .card.set_field')`, 'title card');
+await busyDone();
+await js(`[...document.querySelectorAll('#claude-log .card.set_field .option')][0].click()`);
+await sleep(1500);
+ok((await js(`document.getElementById('title').value`)) === 'Moving my site to Astro in a weekend', 'picking a title fills the title field');
+ok(readFileSync(POST, 'utf8').includes('title: "Moving my site to Astro in a weekend"') || readFileSync(POST, 'utf8').includes('title: Moving my site to Astro in a weekend'), 'the new title is saved');
+
+// 7. Outline → insert
+await clickText('#claude-actions button', 'Outline');
+await waitFor(`!!document.querySelector('#claude-log .card.insert_text')`, 'insert card');
+await busyDone();
+await shot('c3-cards');
+await js(`[...document.querySelectorAll('#claude-log .card.insert_text button')].find(b => b.textContent === 'Insert').click()`);
+await sleep(300);
+const order = await js(`[...document.querySelectorAll('#editor .ProseMirror > *')].map(e => e.tagName + ':' + e.textContent.slice(0, 25))`);
+const iBuild = order.findIndex((s) => s.includes('The build takes'));
+ok(order[iBuild + 1]?.startsWith('H2:Why I moved') && order[iBuild + 3]?.startsWith('H2:What broke') && order.at(-1).startsWith('P:Next I want'), `insert lands right after the quoted paragraph (${order.join(' / ')})`);
+
+// 8. Inline: select a sentence, Ctrl+J, pick "Tighten", accept the diff
+await js(`(() => {
+	const p = [...document.querySelectorAll('#editor .ProseMirror p')].find(p => p.textContent.startsWith('Next I want'));
+	const r = document.createRange(); r.selectNodeContents(p);
+	const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+	document.querySelector('#editor .ProseMirror').focus();
+})()`);
+await sleep(300);
+await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'j', code: 'KeyJ', modifiers: 2, windowsVirtualKeyCode: 74 });
+await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'j', code: 'KeyJ', modifiers: 2, windowsVirtualKeyCode: 74 });
+await waitFor(`!!document.querySelector('.milkdown-ai-instruction [role=option]') && getComputedStyle(document.querySelector('.milkdown-ai-instruction')).display !== 'none'`, 'inline AI menu');
+ok(true, 'Ctrl+J opens the inline Claude menu');
+const labels = await js(`[...document.querySelectorAll('.milkdown-ai-instruction [role=option]')].map(e => e.textContent.trim())`);
+ok(labels.includes('Tighten') && !labels.some((l) => /tone/i.test(l)), `custom suggestions shown (${labels.join(', ')})`);
+await shot('c4-inline-menu');
+await js(`[...document.querySelectorAll('.milkdown-ai-instruction [role=option]')].find(e => e.textContent.trim() === 'Tighten').click()`);
+await waitFor(`!!document.querySelector('.milkdown-ai-diff-actions-btn-accept')`, 'diff review');
+await sleep(300);
+await shot('c5-inline-diff');
+await click('.milkdown-ai-diff-actions-btn-accept');
+await sleep(500);
+const t2 = await editorText();
+ok(t2.includes('It was easier than I expected.') && !t2.includes('Next I want to add comments'), 'accepting the inline diff replaces the selection');
+await sleep(1500);
+
+// 9. Reload: the conversation and card states persist
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+await waitFor(`document.querySelectorAll('#claude-log .card').length === 4`, 'cards after reload');
+ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied') && document.querySelector('#claude-log .card.set_field').classList.contains('applied')`), 'after a reload, the chat and card states are restored');
+ok(/This chat ≈ \$/.test(await js(`document.getElementById('claude-cost').textContent`)), `cost hint shown (${await js(`document.getElementById('claude-cost').textContent`)})`);
+await shot('c6-reloaded');
+
+console.log(`${fails} failed; page errors:`, JSON.stringify(errors));
+await b.close();
+// Clean up only what this test made.
+await api(`/ai/thread?slug=${SLUG}`, 'DELETE');
+rmSync(POST, { force: true });
+process.exit(fails || errors.length ? 1 : 0);
