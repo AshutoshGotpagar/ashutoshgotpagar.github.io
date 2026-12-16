@@ -1,6 +1,6 @@
 # 0003. Domain name
 
-- **Status:** Proposed
+- **Status:** Deferred (2026-12-16). The site launches on the hosting provider's free subdomain first. Come back to this with ASH-40.
 - **Date:** 2026-12-16
 - **Issue:** ASH-40
 

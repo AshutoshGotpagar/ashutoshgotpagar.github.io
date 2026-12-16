@@ -16,5 +16,6 @@ This folder records why the project is the way it is, so that settled questions 
 |---|---|---|
 | [0001](decisions/0001-own-site-not-a-blogging-platform.md) | Build and host my own site, not a blogging platform | Accepted |
 | [0002](decisions/0002-astro-bun-cloudflare-pages.md) | Astro with bun, hosted on Cloudflare Pages | Accepted |
-| [0003](decisions/0003-domain.md) | Domain name: gotpagar.dev or .com | Proposed (ASH-40) |
+| [0003](decisions/0003-domain.md) | Domain name: gotpagar.dev or .com | Deferred: launch on the host's subdomain first (ASH-40) |
 | [0004](decisions/0004-comments-and-analytics.md) | giscus for comments, Cloudflare Web Analytics | Proposed (ASH-46) |
+| [0005](decisions/0005-launch-host.md) | Launch on GitHub Pages at ashutoshgotpagar.github.io | Proposed (ASH-44) |
