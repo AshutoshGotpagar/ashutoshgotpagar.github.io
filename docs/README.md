@@ -21,4 +21,5 @@ This folder records why the project is the way it is, so that settled questions 
 | [0005](decisions/0005-launch-host.md) | Launch on GitHub Pages at ashutoshgotpagar.github.io | Accepted |
 | [0006](decisions/0006-local-writer-page.md) | Write posts in a local /write page with a WYSIWYG editor | Accepted |
 | [0007](decisions/0007-claude-writing-assistant.md) | Claude as an editor in /write, not a ghostwriter | Accepted. Backend superseded by 0008 |
-| [0008](decisions/0008-assistant-on-claude-login.md) | Run the writing assistant on my Claude Code login | Accepted |
+| [0008](decisions/0008-assistant-on-claude-login.md) | Run the writing assistant on my Claude Code login | Accepted. Amended by 0009 |
+| [0009](decisions/0009-assistant-reads-my-notes.md) | Let the writing assistant read my setup notes | Accepted |

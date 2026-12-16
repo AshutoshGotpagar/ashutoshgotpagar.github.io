@@ -1,6 +1,6 @@
 # 0008. Run the writing assistant on my Claude Code login
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended by 0009: panel chats can read my setup notes
 - **Date:** 2026-12-16
 - **Issue:** ASH-48
 - **Supersedes:** the "How it runs" part of 0007 (the Claude API by default)

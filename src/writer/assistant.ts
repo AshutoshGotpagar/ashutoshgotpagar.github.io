@@ -541,6 +541,13 @@ export function createAssistant(host: Host) {
 						items.push(event.card);
 						log.append(renderCard(event.card));
 						scrollDown();
+					} else if (event.t === 'activity') {
+						if (frame) flush();
+						reply = null;
+						const note: Item = { kind: 'note', text: event.text };
+						items.push(note);
+						log.append(renderItem(note), thinking); // still working after reading
+						scrollDown();
 					} else if (event.t === 'error') {
 						if (event.setup) {
 							ready = false;

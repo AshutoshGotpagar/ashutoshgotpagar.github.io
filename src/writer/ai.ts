@@ -21,6 +21,7 @@ export type DisplayItem =
 export type ChatEvent =
 	| { t: 'text'; text: string }
 	| { t: 'card'; card: Extract<DisplayItem, { kind: 'card' }> }
+	| { t: 'activity'; text: string }
 	| { t: 'done'; cost: number; total: number }
 	| { t: 'error'; message: string; setup?: boolean };
 
@@ -50,6 +51,8 @@ export interface SystemParts {
 export interface TurnHooks {
 	text(delta: string): void;
 	card(id: string, tool: string, input: unknown): void;
+	/** Something Claude looked at, such as a file it read, shown as a quiet line in the panel. */
+	activity(text: string): void;
 }
 
 export interface Status {
@@ -64,6 +67,8 @@ export interface Status {
 
 export interface Backend {
 	name: string;
+	/** Extra chat rules for what this backend can do, such as reading the author's notes. */
+	chatRules?: string;
 	status(): Promise<Status>;
 	inline(system: SystemParts, prompt: string, signal: AbortSignal): AsyncGenerator<string>;
 	/** Runs one chat turn, including any tool calls, and returns its cost in USD (0 on a plan). */
@@ -332,8 +337,14 @@ export class Assistant {
 					thread.display.push(card);
 					emit({ t: 'card', card });
 				},
+				activity: (line) => {
+					text = null;
+					thread.display.push({ kind: 'note', text: line });
+					emit({ t: 'activity', text: line });
+				},
 			};
-			cost = await this.backend.turn(thread.state, await this.system(slug, CHAT_RULES), prompt, hooks, signal);
+			const rules = [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n');
+			cost = await this.backend.turn(thread.state, await this.system(slug, rules), prompt, hooks, signal);
 		} catch (err) {
 			// Claude may not have seen this turn, so send the post and card feedback again next time.
 			thread.postHash = '';
