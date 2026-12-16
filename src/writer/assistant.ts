@@ -477,12 +477,21 @@ export function createAssistant(host: Host) {
 		selChip.hidden = true;
 	});
 
-	async function send(message: string, label?: string) {
+	/** Sends a message; returns false (and says why) when it can't, so the caller keeps the text. */
+	async function send(message: string, label?: string): Promise<boolean> {
 		const slug = host.slug();
-		if (!slug || streaming || !message.trim()) return;
+		if (!message.trim()) return false;
+		if (!slug) {
+			host.toast('Open or create a post first: each chat with Claude belongs to a post.', true);
+			return false;
+		}
+		if (streaming) {
+			host.toast('Claude is still answering. Wait, or press Stop.', true);
+			return false;
+		}
 		if (!(await checkReady(true))) {
 			openPanel();
-			return;
+			return false;
 		}
 		await load();
 		const userItem: Item = { kind: 'user', text: label || message };
@@ -571,6 +580,7 @@ export function createAssistant(host: Host) {
 			setBusy(false);
 			scrollDown();
 		}
+		return true;
 	}
 
 	function setBusy(busy: boolean) {
@@ -580,14 +590,29 @@ export function createAssistant(host: Host) {
 		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = busy;
 	}
 
-	form.addEventListener('submit', (e) => {
+	form.addEventListener('submit', async (e) => {
 		e.preventDefault();
 		const text = input.value;
-		input.value = '';
-		send(text);
+		const sending = send(text);
+		input.value = ''; // cleared at once so a double Enter can't send twice; restored if it wasn't sent
+		if (!(await sending)) {
+			if (!input.value) input.value = text;
+			return;
+		}
 		selection = '';
 		selChip.hidden = true;
 	});
+
+	/** With no post open there is nothing to chat about, so the panel says so instead of a dead input. */
+	const placeholder = input.placeholder;
+	function syncEnabled() {
+		const open = !!host.slug();
+		input.disabled = !open;
+		input.placeholder = open ? placeholder : 'Open or create a post to talk to Claude about it.';
+		sendBtn.disabled = !open;
+		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = !open || !!streaming;
+	}
+	syncEnabled();
 	input.addEventListener('keydown', (e) => {
 		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
@@ -627,6 +652,7 @@ export function createAssistant(host: Host) {
 		/** Called when another post is opened. */
 		postChanged() {
 			streaming?.abort();
+			syncEnabled();
 			loadedFor = null;
 			items = [];
 			renderAll();
