@@ -20,3 +20,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0004](decisions/0004-comments-and-analytics.md) | giscus for comments, Cloudflare Web Analytics | Proposed (ASH-46) |
 | [0005](decisions/0005-launch-host.md) | Launch on GitHub Pages at ashutoshgotpagar.github.io | Accepted |
 | [0006](decisions/0006-local-writer-page.md) | Write posts in a local /write page with a WYSIWYG editor | Accepted |
+| [0007](decisions/0007-claude-writing-assistant.md) | Claude as an editor in /write, not a ghostwriter | Accepted |

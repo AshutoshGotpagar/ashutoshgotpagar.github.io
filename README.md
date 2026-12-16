@@ -14,9 +14,13 @@ Run `bun run dev` and open **http://localhost:4321/write**. This page only exist
 | Editor | A WYSIWYG editor that saves to Markdown. Format with the toolbar or Markdown shortcuts (`## `, `- `, `**bold**`), type `/` for a block menu, and paste or drop images straight in. |
 | Autosave | Saves about a second after you stop typing. **Ctrl+S** saves immediately. |
 | Preview | The real post page, reloaded after each save. **Preview** toggles it. |
+| **✦ Claude** | An editor that sees the whole post. Ask it anything, or use **Interview me**, **Outline**, **Review draft**, **Title & description** or **Ready to publish?** Its suggestions arrive as cards you **Apply**, **Insert** or **Dismiss**; nothing changes until you do. |
+| Ask Claude inline | Select text and press **Ctrl+J** (or **Ask Claude** in the toolbar), then pick Improve, Tighten, Simplify, Make it concrete, Fix grammar or Continue writing, or type an instruction. The rewrite appears as a diff to accept or reject. |
 | **Publish** | Sets today as the publish date, then commits only this post and its images and pushes to `main`. It's live in a minute or two. On an already-published post, the button is **Push changes**. |
 
 Publishing only works while the repo is on the `main` branch.
+
+**Claude setup (once):** sign in with `ant auth login` (Anthropic's CLI; needs a Claude Console account, and API usage is billed there, separately from a claude.ai plan), or put `ANTHROPIC_API_KEY=…` in `.env`. Edit `docs/voice.md` so its suggestions sound like you: Claude reads it, plus your three latest published posts, on every request. Conversations are kept in `.writer/ai/`, which git ignores. See decision 0007.
 
 From the terminal, `bun run new "My post title" 2026-12-31` creates a draft with a target date.
 

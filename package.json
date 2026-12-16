@@ -21,7 +21,14 @@
     "sharp": "^0.35.0"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
     "@milkdown/crepe": "^7.25.0",
+    "@milkdown/kit": "7.25.0",
+    "marked": "^18.4.2",
+    "typescript": "^7.0.2",
     "yaml": "^2.9.1"
+  },
+  "patchedDependencies": {
+    "@milkdown/prose@7.25.0": "patches/@milkdown%2Fprose@7.25.0.patch"
   }
 }

@@ -1,8 +1,10 @@
 // Client side of the /write page: pending/published lists, new-post flow,
-// WYSIWYG editor (Milkdown Crepe, saves Markdown), autosave, live preview, publish.
+// WYSIWYG editor (Milkdown Crepe, saves Markdown), autosave, live preview, publish,
+// and the Claude assistant (./assistant.ts).
 import { Crepe } from '@milkdown/crepe';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
+import { createAssistant } from './assistant';
 
 interface PostData {
 	title: string;
@@ -145,6 +147,24 @@ function item(p: PostSummary) {
 	return li;
 }
 
+// ---------- Claude ----------
+
+const assistant = createAssistant({
+	slug: () => current?.slug ?? null,
+	crepe: () => crepe,
+	post: () => ({
+		title: titleIn.value,
+		description: descIn.value,
+		body: crepe ? cleanMarkdown(crepe.getMarkdown()) : '',
+	}),
+	setField: (field, value) => {
+		const el = field === 'title' ? titleIn : descIn;
+		el.value = value;
+		el.dispatchEvent(new Event('input'));
+	},
+	toast,
+});
+
 // ---------- editor ----------
 
 async function uploadImage(file: File): Promise<string> {
@@ -179,13 +199,15 @@ async function mountEditor(markdown: string) {
 		features: {
 			[Crepe.Feature.TopBar]: true,
 			[Crepe.Feature.Latex]: false,
-			[Crepe.Feature.AI]: false,
+			[Crepe.Feature.AI]: true,
 		},
 		featureConfigs: {
 			[Crepe.Feature.Placeholder]: {
 				text: 'Start writing… Type / for headings, lists, code and images. Paste images straight in.',
 				mode: 'doc',
 			},
+			[Crepe.Feature.AI]: assistant.inlineConfig,
+			[Crepe.Feature.Toolbar]: { aiLabel: 'Ask Claude (Ctrl+J)' },
 			[Crepe.Feature.ImageBlock]: {
 				onUpload: uploadImage,
 				blockOnUpload: uploadImage,
@@ -221,7 +243,8 @@ function showState(p: PostSummary) {
 		? 'Publish today: commit this post and its images and push it live'
 		: 'Commit the latest version of this post and push it live';
 	openLink.href = p.draft ? `/blog/${p.slug}/` : `${LIVE_URL}/blog/${p.slug}/`;
-	openLink.textContent = p.draft ? 'Open draft ↗' : 'Open live ↗';
+	openLink.textContent = 'View ↗';
+	openLink.title = p.draft ? 'Open the draft post page in a new tab' : 'Open the live post in a new tab';
 }
 
 async function openPost(slug: string, pushHistory = true) {
@@ -245,6 +268,7 @@ async function openPost(slug: string, pushHistory = true) {
 
 		renderLists();
 		loadPreview(slug);
+		assistant.postChanged();
 		if (pushHistory) history.pushState({ slug }, '', `/write?post=${slug}`);
 		document.title = `${data.title || slug} · Write`;
 		if (!data.title) titleIn.focus();
@@ -360,7 +384,14 @@ function refreshPreview(slug: string) {
 const previewPref = localStorage.getItem('writer:preview');
 if (previewPref === 'off') document.body.classList.remove('with-preview');
 $('toggle-preview').addEventListener('click', () => {
-	const on = document.body.classList.toggle('with-preview');
+	const body = document.body;
+	const showing = body.classList.contains('with-preview') && body.dataset.side !== 'claude';
+	if (showing) body.classList.remove('with-preview');
+	else {
+		body.classList.add('with-preview');
+		$('tab-preview').click();
+	}
+	const on = body.classList.contains('with-preview');
 	localStorage.setItem('writer:preview', on ? 'on' : 'off');
 	if (on && current) refreshPreview(current.slug);
 });

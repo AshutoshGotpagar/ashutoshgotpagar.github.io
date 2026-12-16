@@ -44,6 +44,7 @@
 						<label id="pub-field">Published <input id="pubDate" type="date" /></label>
 						<span id="status" class="status"></span>
 						<span class="spacer"></span>
+						<button id="open-claude" class="claude-btn" title="Ask Claude about this post">✦ Claude</button>
 						<button id="toggle-preview" title="Show or hide the preview">Preview</button>
 						<a id="open-post" target="_blank">Open ↗</a>
 						<button id="publish" class="primary">Publish</button>
@@ -59,10 +60,61 @@
 
 		<section class="preview-pane">
 			<div class="preview-head">
-				<span>Preview</span>
-				<span class="hint">the real post page, refreshed on every save</span>
+				<button id="tab-preview" class="tab active">Preview</button>
+				<button id="tab-claude" class="tab">✦ Claude</button>
+				<span class="hint preview-only">the real post page, refreshed on every save</span>
+				<span class="spacer"></span>
+				<span id="claude-cost" class="hint claude-only"></span>
+				<button id="claude-new" class="claude-only small" title="Delete this conversation and start again">New chat</button>
 			</div>
 			<iframe id="preview" title="Post preview"></iframe>
+
+			<div id="claude" class="claude">
+				<div id="claude-setup" class="setup" hidden>
+					<strong>Claude isn't connected yet.</strong>
+					<p>
+						The assistant calls the Claude API from this laptop's dev server, and your draft is
+						sent only when you ask Claude something. Connect it once, either way:
+					</p>
+					<ol>
+						<li>
+							Sign in with <code>ant auth login</code> (Anthropic's CLI). It needs a Claude Console
+							account; API usage is billed there, separately from a claude.ai plan.
+						</li>
+						<li>
+							Or put <code>ANTHROPIC_API_KEY=…</code> in <code>~/Projects/my-site/.env</code> (git
+							ignores it) and restart <code>bun run dev</code>.
+						</li>
+					</ol>
+					<button id="claude-recheck">Check again</button>
+				</div>
+
+				<div id="claude-log" class="log">
+				</div>
+				<div id="claude-intro" class="intro">
+					<p><strong>Claude is your editor, not your ghostwriter.</strong> It sees the whole post and suggests; nothing changes until you apply it.</p>
+					<ul>
+						<li><strong>Select text</strong> in the post and press <kbd>Ctrl</kbd>+<kbd>J</kbd> (or <em>Ask Claude</em> in the toolbar) to rewrite it in place.</li>
+						<li><strong>Ask here</strong> about the whole post, or start with one of these:</li>
+					</ul>
+				</div>
+
+				<div id="claude-actions" class="actions">
+					<button data-action="interview">Interview me</button>
+					<button data-action="outline">Outline</button>
+					<button data-action="review">Review draft</button>
+					<button data-action="title">Title &amp; description</button>
+					<button data-action="publish">Ready to publish?</button>
+				</div>
+				<div id="claude-selection" class="sel-chip" hidden>
+					<span></span><button type="button" title="Don't include the selection">×</button>
+				</div>
+				<form id="claude-form" class="ask">
+					<textarea id="claude-input" rows="2" placeholder="Ask Claude about this post…  (Enter to send, Shift+Enter for a new line)"></textarea>
+					<button id="claude-send" class="primary" type="submit">Send</button>
+					<button id="claude-stop" type="button" hidden>Stop</button>
+				</form>
+			</div>
 		</section>
 
 		<dialog id="new-dialog">
@@ -260,7 +312,7 @@
 				display: flex;
 				align-items: center;
 				flex-wrap: wrap;
-				gap: 0.9em;
+				gap: 0.5em 0.7em;
 				font-size: 0.85em;
 				color: var(--muted);
 			}
@@ -324,6 +376,16 @@
 				padding: 1.5em 4.5em 40vh;
 				font-size: 18px;
 			}
+			#editor .milkdown .ProseMirror h2 {
+				font-size: 1.6em;
+				line-height: 1.25;
+			}
+			#editor .milkdown .ProseMirror h3 {
+				font-size: 1.3em;
+			}
+			#editor .milkdown .ProseMirror h4 {
+				font-size: 1.1em;
+			}
 			#editor .milkdown-top-bar {
 				position: sticky;
 				top: 0;
@@ -339,7 +401,7 @@
 			.preview-head {
 				display: flex;
 				gap: 0.6em;
-				align-items: baseline;
+				align-items: center;
 				padding: 0.6em 1em;
 				font-size: 0.8em;
 				font-weight: 600;
@@ -354,6 +416,264 @@
 				width: 100%;
 				border: none;
 				background: white;
+			}
+			body[data-side='claude'] #preview,
+			body[data-side='claude'] .preview-only,
+			body:not([data-side='claude']) .claude,
+			body:not([data-side='claude']) .claude-only {
+				display: none !important;
+			}
+			.tab {
+				border: none;
+				background: none;
+				padding: 0.2em 0.5em;
+				border-radius: 6px;
+				font-weight: 600;
+				color: var(--muted);
+			}
+			.tab.active {
+				background: #eef0ff;
+				color: var(--accent);
+			}
+			button.small {
+				font-size: 0.85em;
+				padding: 0.15em 0.6em;
+			}
+			.claude-btn {
+				color: #6b3fd4;
+				border-color: #ddd3fb;
+			}
+
+			/* Claude panel */
+			.claude {
+				flex: 1;
+				min-height: 0;
+				display: flex;
+				flex-direction: column;
+				background: #fcfcfd;
+				font-size: 0.9em;
+			}
+			.claude .log {
+				flex: 1 1 auto;
+				min-height: 0;
+				overflow-y: auto;
+				padding: 0.8em 1em;
+				display: flex;
+				flex-direction: column;
+				gap: 0.7em;
+			}
+			.claude .log:empty {
+				flex: 0 0 auto;
+				padding: 0;
+			}
+			.claude .intro {
+				flex: 1 1 auto;
+				overflow-y: auto;
+				padding: 0.6em 1.2em 0.4em;
+				color: var(--muted);
+				line-height: 1.5;
+			}
+			.claude .intro ul {
+				padding-left: 1.2em;
+			}
+			kbd {
+				font: 0.85em ui-monospace, monospace;
+				border: 1px solid var(--line);
+				border-bottom-width: 2px;
+				border-radius: 4px;
+				padding: 0 0.3em;
+				background: white;
+			}
+			.setup {
+				margin: 0.8em 1em 0;
+				padding: 0.8em 1em;
+				border: 1px solid #f3d38b;
+				background: #fffaeb;
+				border-radius: 8px;
+				line-height: 1.5;
+			}
+			.setup ol {
+				padding-left: 1.2em;
+			}
+			.msg {
+				line-height: 1.55;
+				overflow-wrap: anywhere;
+			}
+			.msg.user {
+				align-self: flex-end;
+				max-width: 85%;
+				background: #eef0ff;
+				padding: 0.45em 0.75em;
+				border-radius: 10px 10px 2px 10px;
+				white-space: pre-wrap;
+			}
+			.msg.assistant > :first-child {
+				margin-top: 0;
+			}
+			.msg.assistant > :last-child {
+				margin-bottom: 0;
+			}
+			.msg.assistant pre {
+				background: #f3f4f6;
+				padding: 0.6em;
+				border-radius: 6px;
+				overflow-x: auto;
+			}
+			.msg.note,
+			.msg.thinking {
+				color: var(--muted);
+				font-style: italic;
+			}
+			.claude.busy .msg.thinking::after {
+				content: '';
+				display: inline-block;
+				width: 0.5em;
+				height: 0.5em;
+				margin-left: 0.4em;
+				border-radius: 50%;
+				background: #6b3fd4;
+				animation: pulse 1s infinite alternate;
+			}
+			@keyframes pulse {
+				to {
+					opacity: 0.2;
+				}
+			}
+			.card {
+				border: 1px solid var(--line);
+				border-left: 3px solid #6b3fd4;
+				background: white;
+				border-radius: 8px;
+				padding: 0.6em 0.8em;
+				display: flex;
+				flex-direction: column;
+				gap: 0.4em;
+			}
+			.card.comment {
+				border-left-color: #d29a00;
+			}
+			.card.applied,
+			.card.dismissed {
+				opacity: 0.55;
+			}
+			.card-head {
+				font-size: 0.78em;
+				font-weight: 700;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
+				color: var(--muted);
+				display: flex;
+				justify-content: space-between;
+			}
+			.card-status {
+				text-transform: none;
+				letter-spacing: 0;
+				font-weight: 600;
+			}
+			.card .before {
+				text-decoration: line-through;
+				color: #9b1c1c;
+				background: #fdecec;
+				padding: 0.2em 0.4em;
+				border-radius: 4px;
+			}
+			.card .after {
+				background: #eafbf0;
+				color: #14532d;
+				padding: 0.2em 0.4em;
+				border-radius: 4px;
+			}
+			.card .quote {
+				border-left: 2px solid var(--line);
+				padding-left: 0.6em;
+				color: var(--muted);
+				font-style: italic;
+			}
+			.card .why {
+				color: var(--muted);
+				font-size: 0.92em;
+			}
+			.card .after > *,
+			.card .note > *,
+			.card .insert > * {
+				margin: 0.2em 0;
+			}
+			.card .insert {
+				max-height: 260px;
+				overflow-y: auto;
+				background: #f8f9fb;
+				border-radius: 4px;
+				padding: 0.3em 0.6em;
+			}
+			.card-actions {
+				display: flex;
+				gap: 0.4em;
+			}
+			.options {
+				display: flex;
+				flex-direction: column;
+				gap: 0.3em;
+			}
+			.option {
+				text-align: left;
+				padding: 0.4em 0.6em;
+			}
+			.option:not(:disabled):hover {
+				border-color: var(--accent);
+				background: #f5f6ff;
+			}
+			.actions {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.35em;
+				padding: 0.5em 1em 0;
+			}
+			.actions button {
+				border-radius: 999px;
+				font-size: 0.85em;
+			}
+			.sel-chip {
+				display: flex;
+				align-items: center;
+				gap: 0.4em;
+				margin: 0.5em 1em 0;
+				padding: 0.25em 0.3em 0.25em 0.6em;
+				background: #f3efff;
+				border-radius: 6px;
+				font-size: 0.85em;
+				color: #4c2a9e;
+			}
+			.sel-chip span {
+				flex: 1;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.sel-chip button {
+				border: none;
+				background: none;
+				padding: 0 0.3em;
+			}
+			.ask {
+				display: flex;
+				gap: 0.5em;
+				align-items: flex-end;
+				padding: 0.6em 1em 0.9em;
+			}
+			.ask textarea {
+				flex: 1;
+				font: inherit;
+				resize: vertical;
+				min-height: 2.8em;
+				max-height: 40vh;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				padding: 0.5em 0.6em;
+				background: white;
+			}
+			.ask textarea:focus {
+				outline: 2px solid #c9c2fb;
+				border-color: transparent;
 			}
 
 			/* New post dialog */

@@ -4,6 +4,9 @@ These are rough ideas, not yet tasks. Add new ones at the top of a section, in t
 
 ## Open
 
+- 2026-12-16: **Claude learns my edits:** keep a log of which suggestions I accept, reject or rewrite, and periodically propose updates to `docs/voice.md` from it (see decision 0007).
+- 2026-12-16: **Write from the phone:** a way to draft away from the laptop, since /write only runs in `bun run dev`.
+
 - 2026-12-16: **Interactive explainer posts** in the style of Sam Rose and Josh Comeau. The style-recalc demo in `~/Work/style-recalc-demo` already has the scenario, the traced numbers and an annotated video, so it could be the first one.
 - 2026-12-16: A **`/now` page** saying what I'm focused on this month. Cheap to build and to keep current.
 - 2026-12-16: A **TIL section**: short notes that keep the site active between long posts.

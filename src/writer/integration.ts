@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AstroIntegration } from 'astro';
-import type { ViteDevServer } from 'vite';
+import { type ViteDevServer, loadEnv } from 'vite';
+import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
 import { HttpError, Posts, assertSlug } from './posts';
 
 const run = promisify(execFile);
@@ -24,11 +25,15 @@ export default function writer(): AstroIntegration {
 			},
 			'astro:server:setup': ({ server, logger }) => {
 				const posts = new Posts(root);
+				// An API key in .env works too; otherwise the SDK finds `ant auth login` credentials.
+				const env = loadEnv('development', root, 'ANTHROPIC_');
+				const ai = new Assistant(root, posts, env.ANTHROPIC_API_KEY || undefined);
 				scopeReloads(server);
 				server.middlewares.use('/__writer', (req, res) => {
-					const slug = new URL(req.url ?? '/', 'http://localhost').searchParams.get('slug');
-					if (req.method !== 'GET' && slug) lastWrite = { slug, at: Date.now() };
-					handle(req, res, posts, root).catch((err) => {
+					const url = new URL(req.url ?? '/', 'http://localhost');
+					const slug = url.searchParams.get('slug');
+					if (req.method !== 'GET' && slug && !url.pathname.startsWith('/ai/')) lastWrite = { slug, at: Date.now() };
+					handle(req, res, posts, ai, root).catch((err) => {
 						const status = err instanceof HttpError ? err.status : 500;
 						if (status === 500) logger.error(String(err?.stack ?? err));
 						send(res, status, { error: err?.message ?? String(err) });
@@ -67,7 +72,7 @@ function scopeReloads(server: ViteDevServer) {
 	}
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, root: string) {
+async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, ai: Assistant, root: string) {
 	const url = new URL(req.url ?? '/', 'http://localhost');
 	const route = `${req.method} ${url.pathname}`;
 	const slug = () => assertSlug(url.searchParams.get('slug'));
@@ -112,6 +117,67 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, r
 		case 'POST /publish':
 			return send(res, 200, await publish(slug(), posts, root));
 
+		// ----- Claude -----
+
+		case 'GET /ai/status':
+			return send(res, 200, await ai.status());
+
+		case 'GET /ai/thread': {
+			const { display, cost } = await ai.thread(slug());
+			return send(res, 200, { display, cost });
+		}
+
+		case 'DELETE /ai/thread':
+			await ai.clear(slug());
+			return send(res, 200, { ok: true });
+
+		case 'POST /ai/card': {
+			const { id, status } = JSON.parse((await readBody(req)).toString('utf8'));
+			if (!['open', 'applied', 'dismissed'].includes(status)) throw new HttpError(400, 'Bad status.');
+			await ai.setCard(slug(), String(id), status as CardStatus);
+			return send(res, 200, { ok: true });
+		}
+
+		case 'POST /ai/inline': {
+			const body = JSON.parse((await readBody(req)).toString('utf8'));
+			const signal = abortOnClose(res);
+			const chunks = ai.inline(slug(), body, signal);
+			let started = false;
+			try {
+				for await (const chunk of chunks) {
+					if (!started) {
+						res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+						started = true;
+					}
+					res.write(chunk);
+				}
+				if (!started) res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+				return res.end();
+			} catch (err) {
+				if (signal.aborted) return res.end();
+				if (!started) return send(res, 502, { error: describe(err).message, setup: describe(err).setup });
+				return res.destroy(err as Error); // the editor shows the error and keeps the original text
+			}
+		}
+
+		case 'POST /ai/chat': {
+			const body = JSON.parse((await readBody(req)).toString('utf8'));
+			const signal = abortOnClose(res);
+			const emit = (event: ChatEvent) => {
+				if (!res.headersSent) {
+					res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+				}
+				if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
+			};
+			await ai.chat(
+				slug(),
+				{ message: String(body.message ?? ''), label: body.label ? String(body.label) : undefined, post: body.post ?? { title: '', description: '', body: '' }, selection: body.selection },
+				emit,
+				signal,
+			);
+			return res.end();
+		}
+
 		default:
 			throw new HttpError(404, `Unknown writer route: ${route}`);
 	}
@@ -152,6 +218,15 @@ async function publish(slug: string, posts: Posts, root: string) {
 		log.push('Already pushed.');
 	}
 	return { ok: true, log, url: `/blog/${slug}/` };
+}
+
+/** Aborts when the browser goes away (Stop button, closed tab), so Claude stops generating. */
+function abortOnClose(res: ServerResponse) {
+	const controller = new AbortController();
+	res.on('close', () => {
+		if (!res.writableEnded) controller.abort();
+	});
+	return controller.signal;
 }
 
 function readBody(req: IncomingMessage): Promise<Buffer> {

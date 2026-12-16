@@ -1,0 +1,28 @@
+diff --git a/lib/index.js b/lib/index.js
+index 4b07c23ac139be597fe0db63696d989b462b7815..59c1c82af02bc37461bf0ec97bdb96be2fb1d289 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1,4 +1,4 @@
+-import { ChangeSet, Change } from 'prosemirror-changeset';
++import { ChangeSet, Change, simplifyChanges } from 'prosemirror-changeset';
+ import { Slice, Fragment } from 'prosemirror-model';
+ import { ReplaceStep } from 'prosemirror-transform';
+ import { PluginKey, Plugin, NodeSelection } from 'prosemirror-state';
+@@ -209,7 +209,7 @@ function diffPairWithChangeSet(oldSide, newSide, env) {
+     [step.getMap()],
+     null
+   );
+-  return cs.changes.map((c) => translateChange(c, oldSide.abs, newSide.abs));
++  return simplifyChanges(cs.changes, wrapperNew).map((c) => translateChange(c, oldSide.abs, newSide.abs));
+ }
+ function anchorOffset(pair, cursor) {
+   const list = pair.content;
+@@ -251,7 +251,7 @@ function diffContainerContent(oldNode, newNode, oldContentStart, newContentStart
+     [step.getMap()],
+     null
+   );
+-  return cs.changes.map(
++  return simplifyChanges(cs.changes, newNode).map(
+     (c) => translateChange(c, oldContentStart, newContentStart)
+   );
+ }
