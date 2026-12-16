@@ -12,6 +12,8 @@ import type { Node as PMNode } from '@milkdown/kit/prose/model';
 import { TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { Marked } from 'marked';
+import { layout } from './layout';
+import { confirmDialog } from './ui';
 
 export interface Host {
 	slug(): string | null;
@@ -211,28 +213,8 @@ export function createAssistant(host: Host) {
 	// ----- panel -----
 
 	function openPanel() {
-		document.body.classList.add('with-preview');
-		showTab('claude');
+		if (layout.pane() !== 'claude') layout.setPane('claude');
 	}
-
-	function showTab(tab: 'preview' | 'claude') {
-		document.body.dataset.side = tab;
-		$('tab-preview').classList.toggle('active', tab === 'preview');
-		$('tab-claude').classList.toggle('active', tab === 'claude');
-		localStorage.setItem('writer:side', tab);
-		if (tab === 'claude') {
-			checkReady();
-			load();
-			setTimeout(() => input.focus(), 0);
-		}
-	}
-	$('tab-preview').addEventListener('click', () => showTab('preview'));
-	$('tab-claude').addEventListener('click', () => showTab('claude'));
-	$('open-claude').addEventListener('click', () => {
-		const on = document.body.classList.contains('with-preview') && document.body.dataset.side === 'claude';
-		if (on) document.body.classList.remove('with-preview');
-		else openPanel();
-	});
 
 	async function load(force = false) {
 		const slug = host.slug();
@@ -595,8 +577,10 @@ export function createAssistant(host: Host) {
 		const text = input.value;
 		const sending = send(text);
 		input.value = ''; // cleared at once so a double Enter can't send twice; restored if it wasn't sent
+		autosize();
 		if (!(await sending)) {
 			if (!input.value) input.value = text;
+			autosize();
 			return;
 		}
 		selection = '';
@@ -613,6 +597,12 @@ export function createAssistant(host: Host) {
 		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = !open || !!streaming;
 	}
 	syncEnabled();
+	/** The message box grows with its text, up to the CSS max-height. */
+	function autosize() {
+		input.style.height = 'auto';
+		input.style.height = `${input.scrollHeight + 2}px`;
+	}
+	input.addEventListener('input', autosize);
 	input.addEventListener('keydown', (e) => {
 		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
@@ -625,7 +615,16 @@ export function createAssistant(host: Host) {
 	$('claude-new').addEventListener('click', async () => {
 		const slug = host.slug();
 		if (!slug || streaming) return;
-		if (items.length && !confirm('Start a new chat about this post? The current conversation is deleted.')) return;
+		if (
+			items.length &&
+			!(await confirmDialog({
+				title: 'Start a new chat?',
+				body: ['This conversation and its cards are deleted. Your post stays as it is.'],
+				confirm: 'Delete and start again',
+				danger: true,
+			}))
+		)
+			return;
 		await fetch(`/__writer/ai/thread?slug=${slug}`, { method: 'DELETE' });
 		await load(true);
 		setCost(0);
@@ -643,9 +642,16 @@ export function createAssistant(host: Host) {
 		}
 	});
 
-	const side = localStorage.getItem('writer:side');
-	document.body.dataset.side = side === 'claude' ? 'claude' : 'preview';
-	if (side === 'claude') showTab('claude');
+	let firstPane = true;
+	layout.onPane((pane) => {
+		const initial = firstPane;
+		firstPane = false;
+		if (pane !== 'claude') return;
+		checkReady();
+		load();
+		scrollDown();
+		if (!initial && !input.disabled) setTimeout(() => input.focus(), 0);
+	});
 
 	return {
 		inlineConfig,
@@ -657,7 +663,7 @@ export function createAssistant(host: Host) {
 			items = [];
 			renderAll();
 			setCost(0);
-			if (document.body.dataset.side === 'claude') load();
+			if (layout.pane() === 'claude') load();
 		},
 	};
 }

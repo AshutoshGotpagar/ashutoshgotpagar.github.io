@@ -10,6 +10,8 @@ export default defineConfig({
 	site: 'https://ashutoshgotpagar.github.io',
 	// writer() adds the /write page in `bun run dev` only; it is not part of the built site.
 	integrations: [mdx(), sitemap(), writer()],
+	// Astro's dev toolbar floats over the bottom of /write and the preview, covering text.
+	devToolbar: { enabled: false },
 	fonts: [
 		{
 			provider: fontProviders.local(),

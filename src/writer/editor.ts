@@ -5,6 +5,8 @@ import { Crepe } from '@milkdown/crepe';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 import { createAssistant } from './assistant';
+import { layout } from './layout';
+import { confirmDialog } from './ui';
 
 interface PostData {
 	title: string;
@@ -97,6 +99,10 @@ function renderLists() {
 		.filter((p) => p.draft)
 		.sort((a, b) => (a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || a.title.localeCompare(b.title));
 	const live = posts.filter((p) => !p.draft).sort((a, b) => b.pubDate.localeCompare(a.pubDate));
+
+	const upNext = drafts.filter((p) => p.ext !== '.mdx').slice(0, 4);
+	$('up-next').replaceChildren(...upNext.map(item));
+	$('up-next-wrap').hidden = upNext.length === 0;
 
 	$('pending-count').textContent = `(${drafts.length})`;
 	$('published-count').textContent = `(${live.length})`;
@@ -243,7 +249,6 @@ function showState(p: PostSummary) {
 		? 'Publish today: commit this post and its images and push it live'
 		: 'Commit the latest version of this post and push it live';
 	openLink.href = p.draft ? `/blog/${p.slug}/` : `${LIVE_URL}/blog/${p.slug}/`;
-	openLink.textContent = 'View ↗';
 	openLink.title = p.draft ? 'Open the draft post page in a new tab' : 'Open the live post in a new tab';
 }
 
@@ -260,6 +265,9 @@ async function openPost(slug: string, pushHistory = true) {
 		setStatus('');
 		empty.hidden = true;
 		wrap.hidden = false;
+		layout.setPostOpen(true);
+		layout.closeDrawer();
+		wrap.scrollTop = 0;
 
 		const isMdx = ext === '.mdx';
 		mdxNote.hidden = !isMdx;
@@ -371,7 +379,7 @@ let refreshTimer: number | undefined;
 function refreshPreview(slug: string) {
 	clearTimeout(refreshTimer);
 	refreshTimer = window.setTimeout(async () => {
-		if (current?.slug !== slug || !document.body.classList.contains('with-preview')) return;
+		if (current?.slug !== slug || layout.pane() !== 'preview') return;
 		await waitForPage(slug);
 		const win = preview.contentWindow;
 		const y = win?.scrollY ?? 0;
@@ -381,27 +389,18 @@ function refreshPreview(slug: string) {
 	}, 300);
 }
 
-const previewPref = localStorage.getItem('writer:preview');
-if (previewPref === 'off') document.body.classList.remove('with-preview');
-$('toggle-preview').addEventListener('click', () => {
-	const body = document.body;
-	const showing = body.classList.contains('with-preview') && body.dataset.side !== 'claude';
-	if (showing) body.classList.remove('with-preview');
-	else {
-		body.classList.add('with-preview');
-		$('tab-preview').click();
-	}
-	const on = body.classList.contains('with-preview');
-	localStorage.setItem('writer:preview', on ? 'on' : 'off');
-	if (on && current) refreshPreview(current.slug);
+layout.onPane((pane) => {
+	if (pane === 'preview' && current) refreshPreview(current.slug);
 });
 
 // ---------- new post ----------
 
-$('new-post').addEventListener('click', () => {
+function openNewDialog() {
 	newForm.reset();
 	dialog.showModal();
-});
+}
+$('new-post').addEventListener('click', openNewDialog);
+$('empty-new').addEventListener('click', openNewDialog);
 $('new-cancel').addEventListener('click', () => dialog.close());
 
 newForm.addEventListener('submit', async (e) => {
@@ -431,10 +430,22 @@ publishBtn.addEventListener('click', async () => {
 	if (!current) return;
 	const post = current;
 	const first = post.draft;
-	const ok = confirm(
+	const title = titleIn.value || post.slug;
+	const ok = await confirmDialog(
 		first
-			? `Publish "${titleIn.value}" today?\n\nThis commits only this post and its images to git and pushes to GitHub. It goes live at ${LIVE_URL}/blog/${post.slug}/ in a minute or two.`
-			: `Push the latest version of "${titleIn.value}" live?\n\nThis commits only this post and its images and pushes to GitHub.`,
+			? {
+					title: `Publish "${title}"?`,
+					body: [
+						"It's dated today, then only this post and its images are committed and pushed to GitHub.",
+						`It goes live in a minute or two at \`${LIVE_URL}/blog/${post.slug}/\``,
+					],
+					confirm: 'Publish',
+				}
+			: {
+					title: `Update "${title}" on the site?`,
+					body: ['Only this post and its images are committed and pushed to GitHub. The live page updates in a minute or two.'],
+					confirm: 'Push changes',
+				},
 	);
 	if (!ok) return;
 	publishBtn.disabled = true;
