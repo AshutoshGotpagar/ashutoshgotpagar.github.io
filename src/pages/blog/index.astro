@@ -1,0 +1,18 @@
+---
+import PostList from '../../components/PostList.astro';
+import Page from '../../layouts/Page.astro';
+import { getPosts } from '../../lib/posts';
+
+const posts = await getPosts();
+---
+
+<Page title="Blog">
+	<h1>Blog</h1>
+	<PostList posts={posts} />
+</Page>
+
+<style>
+	h1 {
+		font-size: 2.4em;
+	}
+</style>

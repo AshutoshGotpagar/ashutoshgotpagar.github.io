@@ -1,0 +1,32 @@
+---
+import { LINKS } from '../consts';
+import Page from '../layouts/Page.astro';
+---
+
+<Page title="About" description="About Ashutosh Gotpagar">
+	<!-- Draft written by Claude: rewrite it in your own words. -->
+	<h1>About</h1>
+	<p>
+		I'm Ashutosh Gotpagar, a software developer. I like understanding how things work under the
+		hood, and building tools that solve my own problems.
+	</p>
+	<p>
+		These days I'm tinkering with Linux on Apple Silicon, digging into browser performance, and
+		building side projects.
+	</p>
+	<h2>Elsewhere</h2>
+	<ul>
+		<li><a href={LINKS.github}>GitHub</a></li>
+		<li><a href="/rss.xml">RSS feed</a></li>
+	</ul>
+</Page>
+
+<style>
+	h1 {
+		font-size: 2.4em;
+	}
+	h2 {
+		font-size: 1.4em;
+		margin-top: 1.5em;
+	}
+</style>

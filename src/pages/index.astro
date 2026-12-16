@@ -1,0 +1,40 @@
+---
+import PostList from '../components/PostList.astro';
+import { LINKS } from '../consts';
+import Page from '../layouts/Page.astro';
+import { getPosts } from '../lib/posts';
+
+const recent = (await getPosts()).slice(0, 5);
+---
+
+<Page>
+	<!-- Draft intro written by Claude: rewrite it in your own words. -->
+	<section class="intro">
+		<h1>Hi, I'm Ashutosh.</h1>
+		<p>
+			I'm a software developer. This is where I share what I build and write about what I learn
+			while building it. You can find my code on <a href={LINKS.github}>GitHub</a>.
+		</p>
+	</section>
+
+	<section>
+		<h2>Writing</h2>
+		<PostList posts={recent} />
+		<p class="more"><a href="/blog/">All posts →</a></p>
+	</section>
+</Page>
+
+<style>
+	.intro {
+		margin-bottom: 3em;
+	}
+	h1 {
+		font-size: 2.4em;
+	}
+	h2 {
+		font-size: 1.4em;
+	}
+	.more {
+		margin-top: 1em;
+	}
+</style>
