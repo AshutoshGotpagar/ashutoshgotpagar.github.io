@@ -147,6 +147,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 				agents.map((a) => ({ id: a.id, label: a.label, intro: a.intro, starters: a.starters, model: modelLabel(a.model), effort: a.effort })),
 			);
 
+		case 'POST /ai/meter': {
+			const body = JSON.parse((await readBody(req)).toString('utf8'));
+			return send(res, 200, await ai.meter(slug(), mode(), body.post ?? { title: '', description: '', body: '' }));
+		}
+
 		case 'GET /ai/overview':
 			return send(res, 200, await ai.overview(slug()));
 
@@ -238,6 +243,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 				label: body.label ? String(body.label) : undefined,
 				post: body.post ?? { title: '', description: '', body: '' },
 				selection: body.selection,
+				check: body.check ? String(body.check).slice(0, 4000) : undefined,
 				rewindTo: Number.isInteger(body.rewindTo) ? body.rewindTo : undefined,
 			});
 			return follow(res, ai, s, m);

@@ -13,6 +13,7 @@ import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { Marked } from 'marked';
 import { findQuote, normQuote, plainText, replaceHit, type Applied } from './apply';
+import { checkPost, describeIssues, type Issue } from './check';
 import { layout } from './layout';
 import { confirmDialog } from './ui';
 
@@ -97,6 +98,257 @@ export function createAssistant(host: Host) {
 		if (!crepe) return null;
 		return crepe.editor.action((ctx) => fn(ctx.get(editorViewCtx), ctx));
 	};
+
+	// ----- passages in the post: pending suggestions, and the one under the pointer -----
+
+	// CSS Custom Highlights mark text without touching the editor's document or DOM.
+	const marks: Map<string, unknown> | undefined = (globalThis as any).CSS?.highlights;
+	const Highlight: (new (...r: Range[]) => unknown) | undefined = (globalThis as any).Highlight;
+	const setMark = (name: string, ranges: Range[]) => {
+		if (!marks || !Highlight) return;
+		if (ranges.length) marks.set(name, new Highlight(...ranges));
+		else marks.delete(name);
+	};
+
+	function rangeFor(view: EditorView, from: number, to: number): Range | null {
+		try {
+			const a = view.domAtPos(from);
+			const b = view.domAtPos(to);
+			const r = document.createRange();
+			r.setStart(a.node, a.offset);
+			r.setEnd(b.node, b.offset);
+			return r;
+		} catch {
+			return null;
+		}
+	}
+
+	const quoteOf = (card: Card) => (card.tool === 'suggest_edit' || card.tool === 'comment' ? String(card.input.quote ?? '') : '');
+
+	/**
+	 * Re-checks every open card against the post: a dotted underline on each passage that has a
+	 * pending suggestion, and "Outdated" on cards whose passage has changed.
+	 */
+	function refreshMarks() {
+		const ranges: Range[] = [];
+		const visible = layout.pane() === 'claude';
+		withView((view) => {
+			for (const el of log.querySelectorAll<HTMLElement>('.card[data-id]')) {
+				const card = items.find((i): i is Card => i.kind === 'card' && i.id === el.dataset.id);
+				if (!card || card.status !== 'open' || !quoteOf(card)) continue;
+				const hit = findQuote(view.state.doc, quoteOf(card));
+				el.classList.toggle('outdated', !hit);
+				const apply = el.querySelector<HTMLButtonElement>('.card-actions button.primary');
+				if (apply) {
+					apply.disabled = !hit;
+					apply.title = hit ? '' : "This passage isn't in the post anymore.";
+				}
+				const show = [...el.querySelectorAll<HTMLButtonElement>('.card-actions button')].find((b) => b.textContent === 'Show');
+				if (show) show.disabled = !hit;
+				if (hit && visible) {
+					const r = rangeFor(view, hit.from, hit.to);
+					if (r) ranges.push(r);
+				}
+			}
+		});
+		setMark('claude-pending', ranges);
+		if (!visible) setMark('claude-focus', []);
+	}
+
+	let marksTimer = 0;
+	let checkTimer = 0;
+	const scheduleMarks = () => {
+		clearTimeout(marksTimer);
+		marksTimer = window.setTimeout(refreshMarks, 150);
+	};
+
+	/** Pointing at a card lights up its passage in the post. */
+	function focusPassage(card: Card | null) {
+		if (!card) return setMark('claude-focus', []);
+		const r = withView((view) => {
+			const hit = findQuote(view.state.doc, card.input.quote ?? card.input.after ?? '');
+			return hit ? rangeFor(view, hit.from, hit.to) : null;
+		});
+		setMark('claude-focus', r ? [r] : []);
+	}
+
+	// ----- quick check: mechanical problems, found for free before a review -----
+
+	const checkEl = $('claude-check');
+	let knownPosts: string[] | undefined;
+	let issues: Issue[] = [];
+	const CHECK_TABS = ['review', 'publish'];
+
+	async function runCheck() {
+		if (!CHECK_TABS.includes(mode) || !host.slug()) {
+			checkEl.hidden = true;
+			issues = [];
+			return;
+		}
+		if (!knownPosts)
+			knownPosts = await fetch('/__writer/posts')
+				.then((r) => r.json())
+				.then((list: { slug: string }[]) => list.map((p) => p.slug))
+				.catch(() => undefined);
+		issues = checkPost(host.post(), knownPosts);
+		const open = checkEl.querySelector('details')?.open ?? false;
+		const details = document.createElement('details');
+		details.open = open && issues.length > 0;
+		const summary = document.createElement('summary');
+		summary.textContent = issues.length
+			? `Quick check: ${issues.length} thing${issues.length === 1 ? '' : 's'} to fix`
+			: 'Quick check: nothing mechanical to fix';
+		summary.title = 'Checked here, instantly and for free: list markers, empty items, spacing, links, headings, placeholders. Claude is told about these so it can focus on substance.';
+		details.classList.toggle('clean', !issues.length);
+		details.append(summary);
+		const list = document.createElement('ul');
+		for (const issue of issues) {
+			const li = document.createElement('li');
+			const what = document.createElement('span');
+			what.textContent = `${issue.line ? `Line ${issue.line}: ` : ''}${issue.message}`;
+			li.append(what);
+			if (issue.quote) {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.className = 'small quiet';
+				b.textContent = 'Show';
+				b.addEventListener('click', () => showText(issue.quote!));
+				li.append(b);
+			} else if (issue.line === 0) {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.className = 'small quiet';
+				b.textContent = 'Go';
+				b.addEventListener('click', () => document.getElementById(issue.kind === 'no-title' ? 'title' : 'description')?.focus());
+				li.append(b);
+			}
+			list.append(li);
+		}
+		details.append(list);
+		checkEl.replaceChildren(details);
+		checkEl.hidden = false;
+	}
+
+	function showText(text: string) {
+		const ok = withView((view) => {
+			const hit = findQuote(view.state.doc, text);
+			if (!hit) return false;
+			view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.from, hit.to)).scrollIntoView());
+			view.focus();
+			return true;
+		});
+		if (!ok) host.toast("Can't find that line in the editor. It may be inside code or formatting.", true);
+	}
+
+	// ----- context meter: what the next message sends -----
+
+	async function meter() {
+		const k = currentKey();
+		if (!k) return;
+		const m = await fetch(`/__writer/ai/meter?${qs(k)}`, { method: 'POST', body: JSON.stringify({ post: host.post() }) })
+			.then((r) => r.json())
+			.catch(() => null);
+		if (!m || currentKey() !== k) return;
+		const part = (label: string, p: { tokens: number; resend: boolean }) =>
+			`${label}: ≈${tokens(p.tokens)}${p.resend ? (m.fresh ? '' : ' (changed, sent again)') : ' (unchanged, not sent again)'}`;
+		const lines = [
+			`Your next message in ${info()?.label ?? 'this tab'} sends about:`,
+			m.fresh ? '· Instructions and tools: sent once at the start' : `· The conversation so far: ${tokens(m.conversation)} (re-read every turn)`,
+			...(m.summary ? [`· The summary from the last compaction: ≈${tokens(m.summary)}`] : []),
+			`· ${part('Brief', m.brief)}`,
+			...(m.profile ? [`· ${part('About you', m.profile)}`] : []),
+			`· ${part(m.post.body ? 'Post' : 'Title and description', m.post)}`,
+			...(billing === 'plan' ? ['Counted against your Claude plan.'] : []),
+			...(m.fresh ? [] : ['Long chats are compacted automatically; Compact does it now.']),
+		];
+		costEl.title = lines.join('\n');
+	}
+	costEl.addEventListener('mouseenter', meter);
+
+	// ----- search in the chat (Ctrl+F in the panel) -----
+
+	const searchRow = $('claude-search');
+	const searchInput = $<HTMLInputElement>('claude-search-input');
+	const searchCount = $('claude-search-count');
+	let found: Range[] = [];
+	let at = 0;
+
+	function runSearch() {
+		const q = searchInput.value.trim().toLowerCase();
+		found = [];
+		if (q) {
+			const walker = document.createTreeWalker(log, NodeFilter.SHOW_TEXT);
+			for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+				const text = n.nodeValue!.toLowerCase();
+				for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) {
+					const r = document.createRange();
+					r.setStart(n, i);
+					r.setEnd(n, i + q.length);
+					found.push(r);
+				}
+			}
+		}
+		at = Math.min(at, Math.max(0, found.length - 1));
+		showFound();
+	}
+
+	function showFound() {
+		setMark('claude-search', found);
+		setMark('claude-search-now', found[at] ? [found[at]] : []);
+		searchCount.textContent = searchInput.value.trim() ? (found.length ? `${at + 1} of ${found.length}` : 'No matches') : '';
+		const el = found[at]?.startContainer.parentElement;
+		if (el) {
+			stick = false;
+			el.scrollIntoView({ block: 'center' });
+		}
+	}
+
+	function step(by: number) {
+		if (!found.length) return;
+		at = (at + by + found.length) % found.length;
+		showFound();
+	}
+
+	function openSearch() {
+		searchRow.hidden = false;
+		searchInput.focus();
+		searchInput.select();
+		runSearch();
+	}
+
+	function closeSearch() {
+		searchRow.hidden = true;
+		found = [];
+		setMark('claude-search', []);
+		setMark('claude-search-now', []);
+		input.focus();
+	}
+
+	searchInput.addEventListener('input', () => {
+		at = 0;
+		runSearch();
+	});
+	searchInput.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			step(e.shiftKey ? -1 : 1);
+		}
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			closeSearch();
+		}
+	});
+	$('claude-search-prev').addEventListener('click', () => step(-1));
+	$('claude-search-next').addEventListener('click', () => step(1));
+	$('claude-search-close').addEventListener('click', closeSearch);
+	$('claude-find').addEventListener('click', () => (searchRow.hidden ? openSearch() : closeSearch()));
+	pane.addEventListener('keydown', (e) => {
+		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+			e.preventDefault();
+			openSearch();
+		}
+	});
 
 	// ----- connection -----
 
@@ -196,22 +448,35 @@ export function createAssistant(host: Host) {
 		if (layout.pane() !== 'claude') layout.setPane('claude');
 	}
 
-	async function load(force = false) {
+	/**
+	 * Loads the open tab's conversation. A second call while it loads waits for the same load, so
+	 * a message sent right after switching tabs (a chip) can't be wiped by the load finishing later.
+	 */
+	let loading: Promise<void> = Promise.resolve();
+	let sending = false;
+	let loadGen = 0;
+	function load(force = false): Promise<void> {
 		const k = currentKey();
-		if (!k || (loadedFor === k && !force)) return;
+		if (!k || (loadedFor === k && !force)) return loading;
 		loadedFor = k;
+		const gen = ++loadGen;
 		items = [];
 		renderAll();
+		return (loading = loadThread(k, gen));
+	}
+
+	async function loadThread(k: string, gen: number) {
 		try {
 			if (!agentList.length) agentList = await (await fetch('/__writer/ai/agents')).json();
 			renderTabs();
 			const res = await fetch(`/__writer/ai/thread?${qs(k)}`);
 			const body = await res.json();
-			if (currentKey() !== k) return;
+			if (currentKey() !== k || gen !== loadGen) return;
 			items = body.display ?? [];
 			setUsage(body.cost ?? 0, body.context ?? 0);
 			renderAll();
 			refreshTabs();
+			runCheck();
 			if (body.busy) attach(k);
 		} catch (err) {
 			host.toast((err as Error).message, true);
@@ -229,6 +494,7 @@ export function createAssistant(host: Host) {
 				b.role = 'tab';
 				b.dataset.mode = a.id;
 				b.textContent = a.label;
+				if (a.label.includes(' ')) b.dataset.short = a.label.split(' ')[0];
 				b.title = `${a.intro} (${a.model}, ${a.effort} effort)`;
 				b.setAttribute('aria-selected', String(a.id === mode));
 				b.addEventListener('click', () => switchMode(a.id));
@@ -270,6 +536,8 @@ export function createAssistant(host: Host) {
 		renderTabs();
 		renderAll();
 		setUsage(0, 0);
+		if (!searchRow.hidden) closeSearch();
+		runCheck();
 		load();
 	}
 
@@ -328,6 +596,7 @@ export function createAssistant(host: Host) {
 		const els = items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine }));
 		log.replaceChildren(...els);
 		if (!busy) addApplyAll(els);
+		scheduleMarks();
 		if (busy) log.append(working);
 		intro.hidden = items.length > 0;
 		if (keep === null) scrollDown(true);
@@ -400,6 +669,7 @@ export function createAssistant(host: Host) {
 		}
 		const turn = document.createElement('div');
 		turn.className = `turn ${it.kind === 'user' ? 'mine' : 'theirs'}`;
+		if (index >= 0) turn.dataset.index = String(index);
 		const el = document.createElement('div');
 		el.className = `msg ${it.kind}`;
 		if (it.kind === 'assistant') el.innerHTML = render(it.text);
@@ -474,6 +744,10 @@ export function createAssistant(host: Host) {
 		const el = document.createElement('div');
 		el.className = `card ${card.tool} ${card.status}`;
 		el.dataset.id = card.id;
+		if (card.status === 'open' && (card.input.quote || card.input.after)) {
+			el.addEventListener('mouseenter', () => focusPassage(card));
+			el.addEventListener('mouseleave', () => focusPassage(null));
+		}
 		const { input: x } = card;
 		const head = (label: string) => {
 			const h = document.createElement('div');
@@ -745,15 +1019,21 @@ export function createAssistant(host: Host) {
 			host.toast('Open or create a post first: each chat with Claude belongs to a post.', true);
 			return false;
 		}
-		if (busy) {
+		if (busy || sending) {
 			host.toast('Claude is still answering. Wait, or press Stop.', true);
 			return false;
 		}
-		if (!(await checkReady(true))) {
-			openPanel();
-			return false;
+		// Busy from the first moment, so a second click can't send twice while this one gets going.
+		sending = true;
+		try {
+			if (!(await checkReady(true))) {
+				openPanel();
+				return false;
+			}
+			await load();
+		} finally {
+			sending = false;
 		}
-		await load();
 		const sel = opts.rewindTo !== undefined ? opts.selection : selection;
 		if (opts.rewindTo !== undefined) items = items.slice(0, opts.rewindTo);
 		const mine: Mine = { kind: 'user', text: label || message, ...(label && label !== message ? { message } : {}), ...(sel ? { selection: sel } : {}) };
@@ -765,7 +1045,14 @@ export function createAssistant(host: Host) {
 		const k = currentKey()!;
 		const res = fetch(`/__writer/ai/chat?${qs(k)}`, {
 			method: 'POST',
-			body: JSON.stringify({ message, label, post: host.post(), selection: sel, rewindTo: opts.rewindTo }),
+			body: JSON.stringify({
+				message,
+				label,
+				post: host.post(),
+				selection: sel,
+				rewindTo: opts.rewindTo,
+				...(CHECK_TABS.includes(mode) && issues.length ? { check: describeIssues(issues) } : {}),
+			}),
 		});
 		setTimeout(refreshTabs, 300);
 		await follow(k, res);
@@ -1004,6 +1291,16 @@ export function createAssistant(host: Host) {
 			form.requestSubmit();
 		}
 		if (e.key === 'Escape' && busy) stop();
+		// ↑ in an empty box edits his last message, as in most chat apps.
+		if (e.key === 'ArrowUp' && !input.value && !busy && !e.isComposing) {
+			const lastCompacted = items.findLastIndex((it) => it.kind === 'compacted');
+			const i = items.findLastIndex((it) => it.kind === 'user');
+			const turn = log.querySelector<HTMLElement>(`.turn.mine[data-index="${i}"]`);
+			if (i > lastCompacted && turn) {
+				e.preventDefault();
+				startEdit(turn, items[i] as Mine, i);
+			}
+		}
 	});
 	stopBtn.addEventListener('click', stop);
 
@@ -1237,6 +1534,7 @@ export function createAssistant(host: Host) {
 	layout.onPane((pane) => {
 		const initial = firstPane;
 		firstPane = false;
+		refreshMarks();
 		if (pane !== 'claude') return;
 		checkReady();
 		load();
@@ -1246,6 +1544,12 @@ export function createAssistant(host: Host) {
 
 	return {
 		inlineConfig,
+		/** Called as he edits the post: re-checks the cards' passages and the quick check. */
+		docChanged() {
+			scheduleMarks();
+			clearTimeout(checkTimer);
+			checkTimer = window.setTimeout(runCheck, 400);
+		},
 		/** Called when another post is opened. */
 		postChanged() {
 			// Stop watching the old post's reply; it keeps running and is there when he comes back.
@@ -1257,6 +1561,10 @@ export function createAssistant(host: Host) {
 			closeOverlays();
 			const slug = host.slug();
 			mode = (slug && localStorage.getItem(modeKey(slug))) || 'chat';
+			knownPosts = undefined;
+			if (!searchRow.hidden) closeSearch();
+			setMark('claude-pending', []);
+			setMark('claude-focus', []);
 			loadedFor = null;
 			items = [];
 			if (agentList.length) renderTabs();

@@ -14,6 +14,8 @@ import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } fr
 import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, formatNotes } from './brief';
 import { HttpError, type Posts } from './posts';
 
+const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+
 export type CardStatus = 'open' | 'applied' | 'dismissed';
 /** Where the conversation stood just before one of his messages, so it can be rewound there. */
 export interface Snapshot {
@@ -358,6 +360,8 @@ export interface ChatInput {
 	label?: string;
 	post: PostSnapshot;
 	selection?: string;
+	/** What the page's quick check already found, so Claude doesn't spend tokens repeating it. */
+	check?: string;
 	/** Edit or retry: rewind to just before the message at this display index first. */
 	rewindTo?: number;
 }
@@ -894,7 +898,37 @@ export class Assistant {
 	}
 
 	/** The message Claude sees: card feedback, the brief, profile and post (when changed), the selection and the message. */
-	private async userTurn(slug: string, a: Agent, thread: Thread, input: { message: string; post: PostSnapshot; selection?: string }) {
+	private async briefText(slug: string) {
+		return formatNotes('Brief', await this.notes.brief(slug), true).replace(/^# Brief\n/, '').trim();
+	}
+
+	private async profileText() {
+		return formatNotes('Profile', await this.notes.profile(), true).replace(/^# Profile\n/, '').trim();
+	}
+
+	/**
+	 * The context meter: roughly what this tab's next message sends, in tokens. The conversation
+	 * is re-read every turn; the brief, profile and post only when they changed since the last one.
+	 */
+	async meter(slug: string, mode: string, post: PostSnapshot) {
+		const a = agentFor(mode);
+		const thread = await this.thread(slug, mode);
+		const est = (s: string) => Math.ceil(s.length / 4);
+		const brief = await this.briefText(slug);
+		const profile = a.profile ? await this.profileText() : null;
+		const postText = [post.title, post.description, a.post ? post.body : ''].join('\n');
+		const fresh = !thread.display.length;
+		return {
+			conversation: thread.context ?? 0,
+			fresh,
+			summary: thread.carry ? est(thread.carry) : 0,
+			brief: { tokens: est(brief), resend: hash(brief) !== thread.briefHash },
+			profile: profile === null ? null : { tokens: est(profile), resend: hash(profile) !== thread.profileHash },
+			post: { tokens: est(postText), resend: hash([post.title, post.description, a.post ? post.body : '']) !== thread.postHash, body: a.post },
+		};
+	}
+
+	private async userTurn(slug: string, a: Agent, thread: Thread, input: { message: string; post: PostSnapshot; selection?: string; check?: string }) {
 		const parts: string[] = [];
 		if (thread.carry) {
 			parts.push(
@@ -913,8 +947,7 @@ export class Assistant {
 		}
 		if (changes.length) parts.push(`<card_feedback>\nSince your last reply, the author:\n${changes.join('\n')}\n</card_feedback>`);
 
-		const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
-		const brief = formatNotes('Brief', await this.notes.brief(slug), true).replace(/^# Brief\n/, '').trim();
+		const brief = await this.briefText(slug);
 		const briefHash = hash(brief);
 		parts.push(
 			briefHash === thread.briefHash
@@ -923,7 +956,7 @@ export class Assistant {
 		);
 		thread.briefHash = briefHash;
 		if (a.profile) {
-			const profile = formatNotes('Profile', await this.notes.profile(), true).replace(/^# Profile\n/, '').trim();
+			const profile = await this.profileText();
 			const profileHash = hash(profile);
 			parts.push(
 				profileHash === thread.profileHash
@@ -943,6 +976,10 @@ export class Assistant {
 		thread.postHash = postHash;
 
 		if (input.selection?.trim()) parts.push(`<selected_in_editor>\n${input.selection.trim()}\n</selected_in_editor>`);
+		if (input.check?.trim())
+			parts.push(
+				`<quick_check>\nThe writing page's mechanical check already shows him these. Don't repeat them; spend your attention on substance.\n${input.check.trim()}\n</quick_check>`,
+			);
 		parts.push(input.message);
 		return parts.join('\n\n');
 	}

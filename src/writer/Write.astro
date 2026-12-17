@@ -88,12 +88,12 @@ import { Font } from 'astro:assets';
 				<span class="pane-title preview-only">Preview</span>
 				<span class="hint preview-only">The real post page, refreshed on every save</span>
 				<span class="pane-title claude-only"><span class="spark" aria-hidden="true">✦</span> Claude</span>
-				<span id="claude-model" class="hint claude-only model-chip"></span>
 				<span id="claude-cost" class="hint claude-only"></span>
 				<span class="spacer"></span>
 				<button id="claude-compact" class="claude-only small quiet" title="Summarize the conversation so far, so each new message re-reads less" hidden>Compact</button>
-				<button id="claude-new" class="claude-only small quiet" title="Start this tab over. The current conversation goes to Past chats; the brief keeps what mattered.">New chat</button>
-				<button id="claude-history" class="claude-only small quiet" title="Conversations you started over, for this post">Past chats</button>
+				<button id="claude-new" class="claude-only small quiet labelled" title="New chat: start this tab over. The current conversation goes to Past chats; the brief keeps what mattered." aria-label="New chat"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg><span>New chat</span></button>
+				<button id="claude-history" class="claude-only small quiet labelled" title="Past chats: conversations you started over, for this post" aria-label="Past chats"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5M12 7v5l3 2"></path></svg><span>Past chats</span></button>
+				<button id="claude-find" class="claude-only icon" title="Search this chat (Ctrl+F)" aria-label="Search this chat"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></button>
 				<button id="pane-close" class="icon" title="Hide the panel">
 					<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
 				</button>
@@ -103,7 +103,15 @@ import { Font } from 'astro:assets';
 			<div id="claude" class="claude">
 				<div class="tabs-row">
 					<div id="claude-tabs" class="tabs" role="tablist" aria-label="What Claude helps with"></div>
+					<span id="claude-model" class="model-chip"></span>
 					<button id="claude-brief" class="small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
+				</div>
+				<div id="claude-search" class="search-row" hidden>
+					<input id="claude-search-input" type="search" placeholder="Search this chat" aria-label="Search this chat" />
+					<span id="claude-search-count" class="hint"></span>
+					<button id="claude-search-prev" type="button" class="icon" title="Previous (Shift+Enter)" aria-label="Previous match">↑</button>
+					<button id="claude-search-next" type="button" class="icon" title="Next (Enter)" aria-label="Next match">↓</button>
+					<button id="claude-search-close" type="button" class="icon" title="Close (Esc)" aria-label="Close search">✕</button>
 				</div>
 				<div id="claude-setup" class="setup" hidden>
 					<strong>Claude isn't connected yet.</strong>
@@ -139,6 +147,7 @@ import { Font } from 'astro:assets';
 				</div>
 
 				<div class="composer">
+					<div id="claude-check" class="quick-check" hidden></div>
 					<div id="claude-actions" class="actions">
 						<button data-action="interview">Interview me</button>
 						<button data-action="outline">Outline</button>
@@ -155,7 +164,7 @@ import { Font } from 'astro:assets';
 						<button id="claude-send" class="primary" type="submit">Send</button>
 						<button id="claude-stop" type="button" hidden>Stop</button>
 					</form>
-					<p class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line · <kbd>Esc</kbd> stop</p>
+					<p class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line · <kbd>Esc</kbd> stop · <kbd>↑</kbd> edit last · <kbd>Ctrl</kbd> <kbd>F</kbd> search</p>
 				</div>
 			</div>
 		</section>
@@ -955,7 +964,58 @@ import { Font } from 'astro:assets';
 				flex-shrink: 0;
 			}
 			.model-chip {
+				flex-shrink: 0;
+				white-space: nowrap;
+				color: var(--muted);
+				font-size: 0.8em;
 				text-transform: capitalize;
+				cursor: help;
+			}
+			.claude,
+			.preview-pane {
+				container-type: inline-size;
+			}
+			/* Header buttons show their words when there is room, and only an icon when there isn't. */
+			button.labelled svg {
+				display: none;
+			}
+			@container (max-width: 520px) {
+				.pane-head button.labelled svg {
+					display: block;
+				}
+				.pane-head button.labelled span {
+					display: none;
+				}
+				.pane-head button.labelled {
+					padding: 0.35em;
+				}
+				.pane-head {
+					gap: 0.25em;
+				}
+				.tabs button {
+					padding-inline: 0.4em;
+					font-size: 0.78rem;
+					line-height: 1.2;
+				}
+				.tabs-row {
+					padding-inline: 0.4em 0.3em;
+				}
+				/* "Publish check" → "Publish": the full name stays as the button's text. */
+				.tabs button[data-short] {
+					font-size: 0;
+				}
+				.tabs button[data-short]::before {
+					content: attr(data-short);
+					font-size: 0.78rem;
+					line-height: 1.2;
+					display: inline-block;
+				}
+			}
+			/* A narrow panel keeps the tabs; each tab's tooltip still names its model. */
+			@container (max-width: 520px) {
+				.tabs-row .model-chip {
+					display: none;
+				}
 			}
 			.brief-note {
 				align-self: flex-start;
@@ -1284,6 +1344,108 @@ import { Font } from 'astro:assets';
 			.card.applied,
 			.card.dismissed {
 				opacity: 0.55;
+			}
+			/* The quoted passage has changed since Claude suggested this. */
+			.card.outdated {
+				opacity: 0.7;
+				border-left-style: dashed;
+			}
+			.card.outdated .card-head::after {
+				content: 'Outdated';
+				text-transform: none;
+				letter-spacing: 0;
+				font-weight: 600;
+				color: var(--warn);
+			}
+			/* Passages in the post: pending suggestions, and the one whose card is under the pointer. */
+			::highlight(claude-pending) {
+				text-decoration: underline dotted;
+				text-decoration-color: var(--claude);
+				text-decoration-thickness: 2px;
+				text-underline-offset: 4px;
+			}
+			::highlight(claude-focus) {
+				background-color: color-mix(in srgb, var(--claude) 22%, transparent);
+			}
+			::highlight(claude-search) {
+				background-color: color-mix(in srgb, #f5c518 45%, transparent);
+			}
+			::highlight(claude-search-now) {
+				background-color: #f5a518;
+				color: #111;
+			}
+			.search-row {
+				display: flex;
+				align-items: center;
+				gap: 0.3em;
+				padding: 0.45em 0.7em;
+				border-bottom: 1px solid var(--line);
+				flex-shrink: 0;
+			}
+			.search-row[hidden] {
+				display: none;
+			}
+			.search-row input {
+				flex: 1;
+				min-width: 0;
+				font: inherit;
+				font-size: 0.9em;
+				padding: 0.35em 0.6em;
+				border: 1px solid var(--line);
+				border-radius: 7px;
+				background: var(--surface);
+				color: var(--text);
+			}
+			.search-row .hint {
+				color: var(--muted);
+				font-size: 0.82em;
+				white-space: nowrap;
+			}
+			.quick-check {
+				margin-bottom: 0.5em;
+				font-size: 0.86em;
+			}
+			.quick-check[hidden] {
+				display: none;
+			}
+			.quick-check details {
+				border: 1px solid var(--line);
+				border-left: 3px solid var(--warn);
+				border-radius: 8px;
+				padding: 0.35em 0.7em;
+			}
+			.quick-check details.clean {
+				border-left-color: var(--ok, #2e9e5b);
+			}
+			.quick-check summary {
+				cursor: pointer;
+				font-weight: 600;
+				color: var(--text);
+			}
+			.quick-check details.clean summary {
+				cursor: default;
+				list-style: none;
+				color: var(--muted);
+			}
+			.quick-check ul {
+				list-style: none;
+				margin: 0.4em 0 0.1em;
+				padding: 0;
+				max-height: 9.5em;
+				overflow-y: auto;
+				display: flex;
+				flex-direction: column;
+				gap: 0.25em;
+			}
+			.quick-check li {
+				display: flex;
+				align-items: baseline;
+				gap: 0.5em;
+				color: var(--muted);
+				line-height: 1.4;
+			}
+			.quick-check li span {
+				flex: 1;
 			}
 			.card-head {
 				font-size: 0.76em;

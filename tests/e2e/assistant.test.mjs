@@ -48,7 +48,9 @@ const waitFor = async (expr, label, ms = 8000) => {
 		if (await js(expr)) return true;
 		await sleep(100);
 	}
-	throw new Error(`timed out waiting for: ${label}`);
+	await shot('timeout').catch(() => {});
+	const state = await js(`({ tab: document.querySelector('#claude-tabs [aria-selected=true]')?.textContent, busy: document.getElementById('claude').classList.contains('busy'), log: document.getElementById('claude-log').innerText.slice(-400), toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent) })`).catch(() => null);
+	throw new Error(`timed out waiting for: ${label}\n${JSON.stringify(state)}\npage errors: ${JSON.stringify(errors)}`);
 };
 const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
 const clickText = (sel, text) =>
@@ -111,8 +113,9 @@ await js(`(() => { const i = document.getElementById('claude-input'); i.value = 
 await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('I see you applied my edit'))`, 'feedback reply');
 await busyDone();
 ok(await js(`!!document.querySelector('#claude-log .msg.assistant li')`), 'replies render Markdown (list)');
+const repliesBefore = await js(`document.querySelectorAll('#claude-log .msg.assistant').length`);
 await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'And now?'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
-await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('(post unchanged)'))`, 'unchanged post marker');
+await waitFor(`document.querySelectorAll('#claude-log .msg.assistant').length > ${repliesBefore} && [...document.querySelectorAll('#claude-log .msg.assistant')].at(-1).textContent.includes('(post unchanged)')`, 'unchanged post marker');
 await busyDone();
 ok(true, 'an unchanged post is not sent again');
 
@@ -417,6 +420,75 @@ await waitFor(`[...document.querySelectorAll('#claude-log .msg.user')].some(e =>
 await busyDone();
 ok(!readFileSync(BRIEF, 'utf8').includes('one weekend') && !readFileSync(PROFILE, 'utf8').includes('E2E: writes on a test laptop'), 'editing the message takes its notes back out of the brief and profile');
 ok(readFileSync(BRIEF, 'utf8').includes('- Typed by hand.'), 'what he typed into the brief stays');
+// 20. Polish: passages marked in the post, live "Outdated", ↑ to edit, search, the meter, and the
+//     quick check (whose findings go to Claude instead of being repeated by it).
+await api(`/post?slug=${SLUG}`, 'PUT', {
+	data: { title: 'AI test post', description: '' },
+	body: "Intro paragraph that rambles a bit.\n\n- One idea: a picker.\n- What I cared about:\n  - Switching should be quick and easy.\n  - I should see which accounts are available.\n  - It should feel like part of YouTube itself. So the switcher went into YouTube's own header.\n- Remove me please.\n- 1\\. Escaped by mistake.\n\nTwo  spaces here.\n",
+});
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+await tab('Chat');
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'STRUCTURE marks'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 3`, 'three open cards');
+await busyDone();
+await sleep(400);
+const pending = () => js(`CSS.highlights.get('claude-pending')?.size ?? 0`);
+ok((await pending()) === 3, `each open card's passage is marked in the post (${await pending()})`);
+await js(`[...document.querySelectorAll('#claude-log .card.open')].find(c => c.textContent.includes('Intro paragraph')).dispatchEvent(new MouseEvent('mouseenter'))`);
+ok((await js(`[...CSS.highlights.get('claude-focus') ?? []].map(r => r.toString()).join()`)) === 'Intro paragraph that rambles a bit.', 'pointing at a card lights up its passage');
+await shot('c14-passage-marks');
+await js(`[...document.querySelectorAll('#claude-log .card.open')].find(c => c.textContent.includes('Intro paragraph')).dispatchEvent(new MouseEvent('mouseleave'))`);
+ok(!(await js(`CSS.highlights.has('claude-focus')`)), 'and stops when the pointer leaves');
+// He rewrites the intro: its card is outdated straight away, not only when Apply is pressed.
+await js(`(() => {
+	const p = [...document.querySelectorAll('#editor .ProseMirror p')].find(p => p.textContent.startsWith('Intro paragraph'));
+	const r = document.createRange(); r.selectNodeContents(p);
+	const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+	document.querySelector('#editor .ProseMirror').focus();
+})()`);
+await page.send('Input.insertText', { text: 'A new intro I wrote.' });
+await waitFor(`document.querySelectorAll('#claude-log .card.outdated').length === 1`, 'outdated card');
+ok(await js(`(() => { const c = document.querySelector('#claude-log .card.outdated'); return c.textContent.includes('Intro paragraph') && c.querySelector('button.primary').disabled; })()`), 'a card whose passage changed shows Outdated at once, with Apply disabled');
+ok((await pending()) === 2, 'and its passage is no longer marked');
+// ↑ in the empty box edits the last message.
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = ''; i.focus(); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })); })()`);
+await waitFor(`!!document.querySelector('#claude-log .edit-box textarea')`, 'edit box');
+ok((await js(`document.querySelector('#claude-log .edit-box textarea').value`)) === 'STRUCTURE marks', '↑ in an empty box edits your last message');
+await js(`document.querySelector('#claude-log .edit-box textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+// Search in the chat.
+await js(`document.getElementById('claude-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))`);
+ok(await js(`!document.getElementById('claude-search').hidden && document.activeElement.id === 'claude-search-input'`), 'Ctrl+F in the panel opens search');
+await js(`(() => { const s = document.getElementById('claude-search-input'); s.value = 'switcher'; s.dispatchEvent(new Event('input')); })()`);
+await sleep(200);
+const count = await js(`document.getElementById('claude-search-count').textContent`);
+ok(/^1 of [1-9]\d*$/.test(count) && (await js(`CSS.highlights.get('claude-search-now')?.size`)) === 1, `matches are counted and highlighted (${count})`);
+await shot('c15-search');
+await js(`document.getElementById('claude-search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+ok(await js(`document.getElementById('claude-search').hidden && !CSS.highlights.has('claude-search')`), 'Esc closes search and clears its highlights');
+// The meter.
+await js(`document.getElementById('claude-cost').dispatchEvent(new MouseEvent('mouseenter'))`);
+await waitFor(`document.getElementById('claude-cost').title.startsWith('Your next message in Chat sends about')`, 'meter');
+const meterText = await js(`document.getElementById('claude-cost').title`);
+ok(/The conversation so far: \d/.test(meterText) && /Brief: ≈\d+ \(unchanged, not sent again\)/.test(meterText) && /Post: ≈\d+.*\(changed, sent again\)/.test(meterText), `the meter says what the next message sends (${meterText.split('\n').slice(1, 5).join(' | ')})`);
+// The quick check, in the Review tab.
+await tab('Review');
+await waitFor(`!document.getElementById('claude-check').hidden`, 'quick check');
+const summary = await js(`document.querySelector('#claude-check summary').textContent`);
+ok(summary === 'Quick check: 3 things to fix', `the quick check finds the escaped number, the double space and the missing description (${summary})`);
+ok(await js(`document.getElementById('claude-check') && (() => { const tabs = document.querySelector('#claude-tabs [aria-selected=true]').dataset.mode; return tabs === 'review'; })()`), 'it shows in the Review tab');
+await js(`document.querySelector('#claude-check summary').click()`);
+await shot('c16-quick-check');
+await clickText('#claude-actions button', 'Review draft');
+await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'review sent');
+await busyDone();
+const reviewSent = JSON.stringify(
+	readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => JSON.stringify(r.body?.messages?.at(-1) ?? '').includes('Review this draft.')).at(-1)?.body.messages.at(-1),
+);
+ok(reviewSent.includes('<quick_check>') && reviewSent.includes('escaped number'), 'its findings go to Claude so it does not repeat them');
+await tab('Chat');
+ok(await js(`document.getElementById('claude-check').hidden`), 'the Chat tab has no quick check');
+
 // Put his profile back as it was.
 if (profileBefore === null) rmSync(PROFILE, { force: true });
 else writeFileSync(PROFILE, profileBefore);

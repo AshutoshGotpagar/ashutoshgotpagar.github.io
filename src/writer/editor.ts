@@ -262,6 +262,7 @@ async function mountEditor(markdown: string) {
 	crepe.on((listener) => {
 		listener.markdownUpdated((_ctx, md) => {
 			if (md !== baseline) scheduleSave();
+			assistant.docChanged();
 		});
 	});
 	await crepe.create();
@@ -381,7 +382,10 @@ function saveNow(): Promise<void> {
 	return pending;
 }
 
-for (const input of [titleIn, descIn]) input.addEventListener('input', scheduleSave);
+for (const input of [titleIn, descIn]) input.addEventListener('input', () => {
+	scheduleSave();
+	assistant.docChanged();
+});
 for (const input of [plannedIn, pubIn]) input.addEventListener('change', () => (scheduleSave(), saveNow()));
 
 window.addEventListener('keydown', (e) => {
