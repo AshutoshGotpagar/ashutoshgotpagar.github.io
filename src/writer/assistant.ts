@@ -8,10 +8,11 @@ import type { Crepe } from '@milkdown/crepe';
 import { defaultAIIcon, defaultBuildContext, useAIInstructionTooltipAPI } from '@milkdown/crepe/feature/ai';
 import type { AIFeatureConfig, AIPromptContext } from '@milkdown/crepe/feature/ai';
 import { editorViewCtx, parserCtx, serializerCtx } from '@milkdown/kit/core';
-import type { Node as PMNode } from '@milkdown/kit/prose/model';
-import { TextSelection } from '@milkdown/kit/prose/state';
+import { Fragment, type Node as PMNode } from '@milkdown/kit/prose/model';
+import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { Marked } from 'marked';
+import { findQuote, normQuote, plainText, replaceHit, type Applied } from './apply';
 import { layout } from './layout';
 import { confirmDialog } from './ui';
 
@@ -43,57 +44,6 @@ function escapeHtml(s: string) {
 }
 const render = (text: string) => md.parse(text, { async: false }) as string;
 
-// ---------- finding a quote in the editor ----------
-
-const normChar = (c: string) => (/[‘’]/.test(c) ? "'" : /[“”]/.test(c) ? '"' : /\s/.test(c) ? ' ' : c);
-
-/** Quotes come from Claude as plain text; drop Markdown syntax it may have kept anyway. */
-function normQuote(q: string) {
-	return q
-		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-		.replace(/(\*\*|__|`|~~)/g, '')
-		.replace(/^\s*(#+|[-*+]|\d+\.)\s+/, '')
-		.split('')
-		.map(normChar)
-		.join('')
-		.replace(/ +/g, ' ')
-		.trim();
-}
-
-function findQuote(doc: PMNode, quote: string): { from: number; to: number } | null {
-	const needle = normQuote(quote);
-	if (!needle) return null;
-	let hit: { from: number; to: number } | null = null;
-	for (const ci of [false, true]) {
-		doc.descendants((node, pos) => {
-			if (hit) return false;
-			if (!node.isTextblock) return true;
-			let text = '';
-			const map: number[] = [];
-			node.forEach((child, offset) => {
-				const start = pos + 1 + offset;
-				if (child.isText) {
-					for (let i = 0; i < child.text!.length; i++) {
-						const c = normChar(child.text![i]);
-						if (c === ' ' && text.endsWith(' ')) continue;
-						text += c;
-						map.push(start + i);
-					}
-				} else {
-					text += '￼';
-					map.push(start);
-				}
-			});
-			const at = ci ? text.toLowerCase().indexOf(needle.toLowerCase()) : text.indexOf(needle);
-			if (at >= 0) hit = { from: map[at], to: map[at + needle.length - 1] + 1 };
-			return false;
-		});
-		if (hit) break;
-	}
-	return hit;
-}
-
 // ---------- assistant ----------
 
 export function createAssistant(host: Host) {
@@ -124,6 +74,8 @@ export function createAssistant(host: Host) {
 	const jumpBtn = $<HTMLButtonElement>('claude-jump');
 	let ready: boolean | null = null;
 	let selection = '';
+	/** How to undo cards applied in this session: the post before and after, and what changed. */
+	const undos = new Map<string, { before: PMNode; after: PMNode; at: number; inserted: string; original: Fragment }>();
 
 	const withView = <T>(fn: (view: EditorView, ctx: any) => T): T | null => {
 		const crepe = host.crepe();
@@ -267,11 +219,39 @@ export function createAssistant(host: Host) {
 		const keep = stick ? null : log.scrollTop;
 		const lastCompacted = items.findLastIndex((it) => it.kind === 'compacted');
 		const lastMine = items.findLastIndex((it) => it.kind === 'user');
-		log.replaceChildren(...items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine })));
+		const els = items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine }));
+		log.replaceChildren(...els);
+		if (!busy) addApplyAll(els);
 		if (busy) log.append(working);
 		intro.hidden = items.length > 0;
 		if (keep === null) scrollDown(true);
 		else log.scrollTop = keep;
+	}
+
+	/** After a reply with two or more open edits that still fit, an "Apply all" bar. */
+	function addApplyAll(els: HTMLElement[]) {
+		let start = 0;
+		for (let i = 0; i <= items.length; i++) {
+			if (i < items.length && items[i].kind !== 'user') continue;
+			const cards = items
+				.slice(start, i)
+				.filter((it): it is Card => it.kind === 'card' && it.tool === 'suggest_edit' && it.status === 'open')
+				.filter((c) => withView((view) => findQuote(view.state.doc, c.input.quote)));
+			if (cards.length >= 2) {
+				const bar = document.createElement('div');
+				bar.className = 'apply-all';
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.className = 'primary';
+				b.textContent = `Apply all ${cards.length} edits`;
+				b.addEventListener('click', () => applyAll(cards));
+				const note = document.createElement('span');
+				note.textContent = 'Each one can be undone on its card.';
+				bar.append(b, note);
+				els[items.lastIndexOf(cards.at(-1)!)].after(bar);
+			}
+			start = i + 1;
+		}
 	}
 
 	function nearBottom() {
@@ -400,17 +380,19 @@ export function createAssistant(host: Host) {
 
 		switch (card.tool) {
 			case 'suggest_edit': {
-				el.append(head('Suggested edit'), para('before', x.quote), para('after', render(x.replacement), true));
+				const removing = !String(x.replacement ?? '').trim();
+				el.append(head(removing ? 'Suggested removal' : 'Suggested edit'));
+				el.append(removing ? para('before', x.quote) : diffView(x.quote, x.replacement));
 				if (x.reason) el.append(para('why', x.reason));
 				if (card.status === 'open') {
-					const apply = button('Apply', () => applyEdit(card), true);
+					const apply = button(removing ? 'Remove' : 'Apply', () => applyEdit(card), true);
 					button('Show', () => show(card));
 					button('Dismiss', () => setStatus(card, 'dismissed'));
 					if (!located()) {
 						apply.disabled = true;
 						apply.title = "This passage isn't in the post anymore.";
 					}
-				}
+				} else if (card.status === 'applied' && undos.has(card.id)) button('Undo', () => undo(card));
 				break;
 			}
 			case 'comment': {
@@ -429,7 +411,7 @@ export function createAssistant(host: Host) {
 					button(x.after ? 'Insert' : 'Add', () => applyInsert(card), true);
 					button('Copy', () => navigator.clipboard.writeText(x.markdown).then(() => host.toast('Copied.')));
 					button('Dismiss', () => setStatus(card, 'dismissed'));
-				}
+				} else if (card.status === 'applied' && undos.has(card.id)) button('Undo', () => undo(card));
 				break;
 			}
 			case 'set_field': {
@@ -491,25 +473,63 @@ export function createAssistant(host: Host) {
 		}
 	}
 
-	function applyEdit(card: Card) {
+	/** Selects what a card put in (or places the cursor where it removed text) and dispatches. */
+	function commit(view: EditorView, tr: Transaction, at: Applied | { from: number; to: number }) {
+		const $from = tr.doc.resolve(Math.min(at.from, tr.doc.content.size));
+		const $to = tr.doc.resolve(Math.min(at.to, tr.doc.content.size));
+		tr.setSelection(at.to > at.from ? TextSelection.between($from, $to) : TextSelection.near($from)).scrollIntoView();
+		view.dispatch(tr);
+		view.focus();
+	}
+
+	/** Applies a suggested edit. Returns null on success, or why it couldn't. */
+	function tryEdit(card: Card): string | null {
+		let problem = "Can't find that passage in the post anymore.";
 		const ok = withView((view, ctx) => {
 			const hit = findQuote(view.state.doc, card.input.quote);
 			if (!hit) return false;
-			const parsed = parse(ctx, card.input.replacement);
-			const { schema } = view.state;
-			const content =
-				parsed && parsed.childCount === 1 && parsed.firstChild!.isTextblock
-					? parsed.firstChild!.content
-					: schema.text(card.input.replacement);
-			const tr = view.state.tr.replaceWith(hit.from, hit.to, content);
-			const size = 'nodeSize' in content ? content.nodeSize : content.size;
-			tr.setSelection(TextSelection.create(tr.doc, hit.from, hit.from + size)).scrollIntoView();
-			view.dispatch(tr);
-			view.focus();
+			const text = String(card.input.replacement ?? '');
+			let content = Fragment.empty;
+			if (text.trim()) {
+				const parsed = parse(ctx, text);
+				if (!parsed) {
+					problem = "Couldn't read the suggested text.";
+					return false;
+				}
+				content = parsed.content;
+			}
+			const before = view.state.doc;
+			const tr = view.state.tr;
+			const done = replaceHit(tr, hit, content);
+			if (!done) {
+				problem = "This change doesn't fit there. Use Show and make it by hand.";
+				return false;
+			}
+			undos.set(card.id, { before, after: tr.doc, at: done.from, inserted: plainText(tr.doc, done.from, done.to), original: done.original });
+			commit(view, tr, done);
 			return true;
 		});
-		if (ok) setStatus(card, 'applied');
-		else host.toast("Can't find that passage in the post anymore.", true);
+		return ok ? null : problem;
+	}
+
+	function applyEdit(card: Card) {
+		const problem = tryEdit(card);
+		if (problem) host.toast(problem, true);
+		else setStatus(card, 'applied');
+	}
+
+	/** Applies every open edit from one reply, in order, and says what couldn't be applied. */
+	async function applyAll(cards: Card[]) {
+		let failed = 0;
+		for (const card of cards) {
+			if (card.status !== 'open') continue;
+			if (tryEdit(card)) failed++;
+			else await setStatus(card, 'applied');
+		}
+		renderAll();
+		const applied = cards.length - failed;
+		if (!failed) host.toast(`Applied ${applied} edit${applied === 1 ? '' : 's'}.`);
+		else host.toast(`Applied ${applied} of ${cards.length}. ${failed === 1 ? "One passage isn't" : `${failed} passages aren't`} in the post anymore.`, true);
 	}
 
 	function applyInsert(card: Card) {
@@ -524,13 +544,43 @@ export function createAssistant(host: Host) {
 				at = doc.resolve(hit.from).after(1); // after the top-level block holding the quote
 			}
 			const tr = view.state.tr.insert(at, parsed.content);
-			tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(at + 1, tr.doc.content.size)))).scrollIntoView();
-			view.dispatch(tr);
-			view.focus();
+			const end = at + parsed.content.size;
+			undos.set(card.id, { before: doc, after: tr.doc, at, inserted: plainText(tr.doc, at, end), original: Fragment.empty });
+			commit(view, tr, { from: at, to: end });
 			return true;
 		});
 		if (ok) setStatus(card, 'applied');
 		else host.toast("Can't find where this goes anymore. Use Copy and paste it in.", true);
+	}
+
+	/**
+	 * Undoes an applied card. If the post hasn't changed since, it goes back exactly; otherwise
+	 * the card's text is found again and swapped back (not possible for a removal).
+	 */
+	function undo(card: Card) {
+		const u = undos.get(card.id);
+		if (!u) return;
+		const ok = withView((view) => {
+			const tr = view.state.tr;
+			let at: { from: number; to: number } = { from: 0, to: 0 };
+			if (view.state.doc.eq(u.after)) {
+				tr.replaceWith(0, tr.doc.content.size, u.before.content);
+				at = { from: u.at, to: u.at };
+			} else {
+				if (!u.inserted.trim()) return false;
+				const hit = findQuote(view.state.doc, u.inserted);
+				const done = hit && replaceHit(tr, hit, u.original);
+				if (!done) return false;
+				at = done;
+			}
+			commit(view, tr, at);
+			return true;
+		});
+		if (ok) {
+			undos.delete(card.id);
+			setStatus(card, 'open');
+			host.toast('Undone.');
+		} else host.toast("The post has changed around this edit, so it can't be undone here. Use Ctrl+Z in the post.", true);
 	}
 
 	// ----- sending -----
@@ -913,6 +963,68 @@ const ACTIONS: Record<string, string> = {
 	publish:
 		"Check whether this post is ready to publish: typos and grammar, broken Markdown, code blocks without a language, images without alt text, technical claims that look wrong, a weak opening or ending. Fix small things with suggest_edit cards, and finish with a short checklist of what's left.",
 };
+
+/** Inline Markdown as the plain text a reader sees; line breaks and list markers stay. */
+function plainMarkdown(s: string) {
+	return s
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/(\*\*|__|`|~~)/g, '')
+		.replace(/\n{2,}/g, '\n')
+		.trim();
+}
+
+/**
+ * A suggested edit as one passage: removed words struck through, new words highlighted.
+ * Falls back to before and after for very long passages.
+ */
+function diffView(quote: string, replacement: string): HTMLElement {
+	// Words with the space after them, so spaces never match on their own.
+	const a = normQuote(quote).match(/\S+\s*/g) ?? [];
+	const b = plainMarkdown(replacement).match(/\S+\s*/g) ?? [];
+	const el = document.createElement('div');
+	if (a.length * b.length > 200_000) {
+		el.className = 'diff-long';
+		const before = document.createElement('div');
+		before.className = 'before';
+		before.textContent = quote;
+		const after = document.createElement('div');
+		after.className = 'after';
+		after.innerHTML = render(replacement);
+		el.append(before, after);
+		return el;
+	}
+	const same = (x: string, y: string) => x.trim() === y.trim();
+	// Longest common subsequence of words.
+	const w = b.length + 1;
+	const dp = new Uint16Array((a.length + 1) * w);
+	for (let i = a.length - 1; i >= 0; i--)
+		for (let j = b.length - 1; j >= 0; j--)
+			dp[i * w + j] = same(a[i], b[j]) ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+	const parts: { t: 'same' | 'del' | 'ins'; s: string }[] = [];
+	const push = (t: 'same' | 'del' | 'ins', s: string) => {
+		const last = parts.at(-1);
+		if (last && last.t === t) last.s += s;
+		else parts.push({ t, s });
+	};
+	let i = 0;
+	let j = 0;
+	while (i < a.length || j < b.length) {
+		if (i < a.length && j < b.length && same(a[i], b[j])) {
+			push('same', b[j]);
+			i++;
+			j++;
+		} else if (i < a.length && (j === b.length || dp[(i + 1) * w + j] >= dp[i * w + j + 1])) push('del', a[i++]);
+		else push('ins', b[j++]);
+	}
+	el.className = 'diff';
+	for (const part of parts) {
+		const span = document.createElement(part.t === 'same' ? 'span' : part.t);
+		span.textContent = part.s;
+		el.append(span);
+	}
+	return el;
+}
 
 function trim(s: string, n: number) {
 	const one = s.replace(/\s+/g, ' ').trim();

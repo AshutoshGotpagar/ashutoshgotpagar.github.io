@@ -86,6 +86,18 @@ createServer(async (req, res) => {
 			tool('comment', { quote: 'The build takes 2 seconds.', note: 'Compared to what? Say what the old build took.' }),
 		], 'tool_use');
 	}
+	// Structural cards: bullets into a numbered list plus a paragraph, a removal, and an inline edit.
+	if (lastText.includes('STRUCTURE')) {
+		return stream(res, [
+			tool('suggest_edit', {
+				quote: "Switching should be quick and easy.\nI should see which accounts are available.\nIt should feel like part of YouTube itself. So the switcher went into YouTube's own header.",
+				replacement: "1. Switching should be quick and easy.\n2. I should see which accounts are available.\n3. It should feel like part of YouTube itself.\n\nSo the switcher went into YouTube's own header.",
+				reason: 'A numbered list, and the conclusion on its own line.',
+			}),
+			tool('suggest_edit', { quote: 'Remove me please.', replacement: '', reason: 'Repeats the point above.' }),
+			tool('suggest_edit', { quote: 'Intro paragraph that rambles a bit.', replacement: 'A short intro.', reason: 'Tighter.' }),
+		], 'tool_use', input);
+	}
 	if (lastText.includes('Suggest titles')) {
 		return stream(res, [
 			tool('set_field', { field: 'title', options: ['Moving my site to Astro in a weekend', 'Astro, two seconds at a time'] }),

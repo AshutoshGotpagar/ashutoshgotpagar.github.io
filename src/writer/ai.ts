@@ -160,12 +160,12 @@ Output only the Markdown that goes into the post: no preamble, no explanation, a
 export const CHAT_RULES = `You are talking with him in a panel next to the editor. Each of his messages includes the current post, or says that it hasn't changed.
 
 Your tools put proposals in front of him as cards he can apply with one click. Prefer them to pasting rewritten text into the chat:
-- suggest_edit: a concrete rewrite of a short passage.
+- suggest_edit: a concrete change to a passage: a rewrite, a removal (empty replacement), or a change of structure, such as bullets into a numbered list, one paragraph into two, or a sentence moved out of a list into its own paragraph.
 - comment: a note on a passage when the fix is his to make, such as missing context, a claim to check or a question.
 - insert_text: new Markdown, such as an outline, a section or a paragraph, inserted after a paragraph or at the end of the post.
 - set_field: options for the post's title or description.
 
-Quote the post exactly, as plain text without Markdown syntax. Keep each quote inside one paragraph, and make it long enough to be unique: a sentence or a distinctive phrase. Nothing changes until he applies a card, and you'll be told which cards he applied or dismissed.
+Quote the post exactly, as plain text without Markdown syntax or list markers. A quote may span several paragraphs or list items (put each on its own line); to change structure, quote the whole blocks involved. Make each quote long enough to be unique. Never ask him to delete or move something by hand when a suggest_edit can do it. Nothing changes until he applies a card, and you'll be told which cards he applied or dismissed.
 
 Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.`;
 
@@ -185,14 +185,14 @@ export interface ToolDef {
 export const TOOLS: ToolDef[] = [
 	{
 		name: 'suggest_edit',
-		description: 'Propose replacing a short passage of the post with a rewrite. The author sees a card with the before and after, and an Apply button.',
+		description: 'Propose replacing a passage of the post with new Markdown, or removing it. The author sees the change and an Apply button.',
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
 			required: ['quote', 'replacement', 'reason'],
 			properties: {
-				quote: str('Exact text from the post to replace, as plain text without Markdown syntax, within one paragraph.'),
-				replacement: str('The new text, as inline Markdown.'),
+				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved.'),
+				replacement: str('The new Markdown. Inline text for a change within a sentence; blocks (paragraphs, lists) for a change of structure. An empty string removes the quoted text, and any paragraph or list item it fully covers.'),
 				reason: str('Why, in one short sentence.'),
 			},
 		},
@@ -205,7 +205,7 @@ export const TOOLS: ToolDef[] = [
 			additionalProperties: false,
 			required: ['quote', 'note'],
 			properties: {
-				quote: str('Exact text from the post the note is about, as plain text without Markdown syntax, within one paragraph.'),
+				quote: str('Exact text from the post the note is about, as plain text without Markdown syntax or list markers.'),
 				note: str('The note, in one to three sentences.'),
 			},
 		},
@@ -631,9 +631,10 @@ export class Assistant {
 
 		const changes: string[] = [];
 		for (const d of thread.display) {
-			if (d.kind !== 'card' || d.status === 'open' || thread.reported[d.id] === d.status) continue;
+			if (d.kind !== 'card' || (thread.reported[d.id] ?? 'open') === d.status) continue;
 			const what = d.input.quote ?? d.input.after ?? d.input.field ?? '';
-			changes.push(`- ${d.status} your ${d.tool} card${what ? ` on "${String(what).slice(0, 80)}"` : ''}`);
+			const did = d.status === 'open' ? 'undid (after applying)' : d.status;
+			changes.push(`- ${did} your ${d.tool} card${what ? ` on "${String(what).slice(0, 80)}"` : ''}`);
 			thread.reported[d.id] = d.status;
 		}
 		if (changes.length) parts.push(`<card_feedback>\nSince your last reply, the author:\n${changes.join('\n')}\n</card_feedback>`);

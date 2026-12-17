@@ -1110,6 +1110,40 @@ import { Font } from 'astro:assets';
 				padding: 0.2em 0.45em;
 				border-radius: 5px;
 			}
+			.card .diff {
+				white-space: pre-wrap;
+				background: var(--surface-2);
+				padding: 0.3em 0.55em;
+				border-radius: 5px;
+			}
+			.card .diff del {
+				color: var(--del-text);
+				background: var(--del-bg);
+				text-decoration: line-through;
+				border-radius: 3px;
+			}
+			.card .diff del + ins {
+				margin-left: 0.3em;
+			}
+			.card .diff ins {
+				color: var(--ins-text);
+				background: var(--ins-bg);
+				text-decoration: none;
+				border-radius: 3px;
+			}
+			.card .diff-long {
+				display: flex;
+				flex-direction: column;
+				gap: 0.45em;
+			}
+			.apply-all {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 0.4em 0.7em;
+				font-size: 0.88em;
+				color: var(--muted);
+			}
 			.card .quote {
 				border-left: 2px solid var(--line-strong);
 				padding-left: 0.6em;

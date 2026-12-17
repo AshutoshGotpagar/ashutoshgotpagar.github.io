@@ -276,6 +276,44 @@ await sleep(2500);
 ok(!(await js(`document.getElementById('claude-log').textContent`)).includes('SLOW'), 'the rewind is saved: a reload shows the edited conversation');
 await shot('c8-edited');
 
+// 18. Cards that change structure: a list becomes numbered with its conclusion on its own line,
+//     a bullet is removed (no empty bullet left), Apply all, and Undo.
+await api(`/post?slug=${SLUG}`, 'PUT', {
+	data: { title: 'AI test post', description: 'Testing Claude' },
+	body: "Intro paragraph that rambles a bit.\n\n- One idea: a picker.\n- What I cared about:\n  - Switching should be quick and easy.\n  - I should see which accounts are available.\n  - It should feel like part of YouTube itself. So the switcher went into YouTube's own header.\n- Remove me please.\n- The split: Hyprland makes the windows act like one.\n",
+});
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'STRUCTURE please'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 3`, 'three structural cards');
+await busyDone();
+await sleep(300);
+ok(await js(`[...document.querySelectorAll('#claude-log .card-head')].some(h => h.textContent.startsWith('Suggested removal'))`), 'a removal card says so');
+ok(await js(`(() => { const d = [...document.querySelectorAll('#claude-log .card.open .diff')].at(-1); return !!d && d.querySelector('del')?.textContent.includes('rambles') && d.querySelector('ins')?.textContent.includes('short'); })()`), 'an edit shows removed words struck through and new words highlighted');
+const allBtn = `[...document.querySelectorAll('#claude-log .apply-all button')].find(b => b.textContent === 'Apply all 3 edits')`;
+ok(await js(`!!${allBtn}`), '"Apply all 3 edits" is offered after the reply');
+await shot('c9-structure-cards');
+await js(`${allBtn}.click()`);
+await sleep(1800);
+const saved = readFileSync(POST, 'utf8');
+ok(/\n\s*1\. Switching should be quick and easy\.\n\s*2\. I should see/.test(saved), 'bullets became a numbered list in the saved Markdown');
+ok(/\n\s*So the switcher went into YouTube's own header\./.test(saved) && !saved.includes('itself. So the switcher'), 'the conclusion is its own paragraph, not stuck onto point 3');
+ok(!saved.includes('\\.') && !saved.includes('Remove me please'), 'no escaped numbers, and the removed bullet is gone');
+ok(!/^\s*[-*]\s*$/m.test(saved), 'no empty bullet left behind');
+ok(saved.includes('A short intro.') && saved.includes('- The split: Hyprland'), 'the inline edit applied, and the rest of the list is untouched');
+ok(await js(`document.querySelectorAll('#claude-log .card.suggest_edit.applied').length >= 3 && !document.querySelector('#claude-log .apply-all')`), 'all three cards show as applied, and the bar is gone');
+await shot('c10-structure-applied');
+// Undo the last one (post unchanged since: exact), then the first (post changed since: found and swapped back).
+const undoOn = (quoteStart) => js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.applied')].find(c => c.querySelector('.diff, .before')?.textContent.includes(${JSON.stringify(quoteStart)})); [...c.querySelectorAll('button')].find(b => b.textContent === 'Undo').click(); })()`);
+await undoOn('rambles');
+await sleep(300);
+ok((await editorText()).includes('Intro paragraph that rambles a bit.'), 'Undo puts the old text back');
+await undoOn('Switching');
+await sleep(1800);
+const undone = readFileSync(POST, 'utf8');
+ok(/- Switching should be quick and easy\./.test(undone) && !/1\. Switching/.test(undone), 'Undo of the list change brings the bullets back');
+ok(await js(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 2`), 'undone cards are open again');
+
 console.log(`${fails} failed; page errors:`, JSON.stringify(errors));
 await b.close();
 // Clean up only what this test made.
