@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AstroIntegration } from 'astro';
 import { type ViteDevServer, loadEnv } from 'vite';
+import { MODES, agents, modelLabel } from './agents';
 import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
 import { ApiBackend } from './api-backend';
 import { ClaudeCodeBackend } from './claude-code';
@@ -86,6 +87,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 	const url = new URL(req.url ?? '/', 'http://localhost');
 	const route = `${req.method} ${url.pathname}`;
 	const slug = () => assertSlug(url.searchParams.get('slug'));
+	/** Which tab's conversation: chat (the default), interview, outline, draft, review or publish. */
+	const mode = () => {
+		const m = url.searchParams.get('mode') ?? 'chat';
+		if (!MODES.includes(m as (typeof MODES)[number])) throw new HttpError(400, `Unknown mode ${m}`);
+		return m;
+	};
 
 	switch (route) {
 		case 'GET /posts':
@@ -132,17 +139,30 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'GET /ai/status':
 			return send(res, 200, await ai.status());
 
+		// The tabs: each one's job, model and effort, as configured.
+		case 'GET /ai/agents':
+			return send(
+				res,
+				200,
+				agents.map((a) => ({ id: a.id, label: a.label, intro: a.intro, starters: a.starters, model: modelLabel(a.model), effort: a.effort })),
+			);
+
+		case 'GET /ai/overview':
+			return send(res, 200, await ai.overview(slug()));
+
 		case 'GET /ai/thread': {
 			const s = slug();
-			const { display, cost, context } = await ai.thread(s);
+			const m = mode();
+			const { display, cost, context } = await ai.thread(s, m);
 			// Snapshots are for the server's rewinds; the page doesn't need them.
 			const shown = display.map((d) => (d.kind === 'user' ? { ...d, before: undefined } : d));
-			return send(res, 200, { display: shown, cost, context: context ?? 0, busy: ai.isBusy(s) });
+			return send(res, 200, { display: shown, cost, context: context ?? 0, busy: ai.isBusy(s, m) });
 		}
 
 		case 'POST /ai/compact':
-			return send(res, 200, await ai.compact(slug(), abortOnClose(res)));
+			return send(res, 200, await ai.compact(slug(), mode(), abortOnClose(res)));
 
+		// Every conversation, archive and the brief of a post. Only the tests use this.
 		case 'DELETE /ai/thread':
 			await ai.clear(slug());
 			return send(res, 200, { ok: true });
@@ -150,8 +170,40 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'POST /ai/card': {
 			const { id, status } = JSON.parse((await readBody(req)).toString('utf8'));
 			if (!['open', 'applied', 'dismissed'].includes(status)) throw new HttpError(400, 'Bad status.');
-			await ai.setCard(slug(), String(id), status as CardStatus);
+			await ai.setCard(slug(), mode(), String(id), status as CardStatus);
 			return send(res, 200, { ok: true });
+		}
+
+		// New chat: the tab's conversation is archived (never deleted) and it starts fresh.
+		case 'POST /ai/new':
+			return send(res, 200, await ai.newChat(slug(), mode()));
+
+		case 'GET /ai/archive':
+			return send(res, 200, await ai.archives(slug()));
+
+		case 'GET /ai/archived': {
+			const t = await ai.archived(slug(), String(url.searchParams.get('id')));
+			return send(res, 200, { display: t.display.map((d) => (d.kind === 'user' ? { ...d, before: undefined } : d)) });
+		}
+
+		case 'POST /ai/reopen':
+			return send(res, 200, await ai.reopen(slug(), String(url.searchParams.get('id'))));
+
+		case 'DELETE /ai/archived':
+			await ai.deleteArchived(slug(), String(url.searchParams.get('id')));
+			return send(res, 200, { ok: true });
+
+		// The post's brief and his profile, as Markdown he can edit.
+		case 'GET /ai/notes': {
+			const which = url.searchParams.get('which') === 'profile' ? 'profile' : 'brief';
+			return send(res, 200, { text: await ai.notes.text(which, which === 'brief' ? slug() : undefined) });
+		}
+
+		case 'PUT /ai/notes': {
+			const which = url.searchParams.get('which') === 'profile' ? 'profile' : 'brief';
+			const { text } = JSON.parse((await readBody(req)).toString('utf8'));
+			await ai.notes.setText(which, String(text ?? ''), which === 'brief' ? slug() : undefined);
+			return send(res, 200, { text: await ai.notes.text(which, which === 'brief' ? slug() : undefined) });
 		}
 
 		case 'POST /ai/inline': {
@@ -180,22 +232,23 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'POST /ai/chat': {
 			const body = JSON.parse((await readBody(req)).toString('utf8'));
 			const s = slug();
-			ai.start(s, {
+			const m = mode();
+			ai.start(s, m, {
 				message: String(body.message ?? ''),
 				label: body.label ? String(body.label) : undefined,
 				post: body.post ?? { title: '', description: '', body: '' },
 				selection: body.selection,
 				rewindTo: Number.isInteger(body.rewindTo) ? body.rewindTo : undefined,
 			});
-			return follow(res, ai, s);
+			return follow(res, ai, s, m);
 		}
 
 		// Re-attach to a reply in progress: everything so far, then the rest. 204 when none is running.
 		case 'GET /ai/stream':
-			return follow(res, ai, slug());
+			return follow(res, ai, slug(), mode());
 
 		case 'POST /ai/stop':
-			ai.stop(slug());
+			ai.stop(slug(), mode());
 			return send(res, 200, { ok: true });
 
 		default:
@@ -242,9 +295,9 @@ async function publish(slug: string, posts: Posts, root: string) {
 
 /** Aborts when the browser goes away (Stop button, closed tab), so Claude stops generating. */
 /** Streams a reply's events as NDJSON until it's done, or until the page goes away. */
-function follow(res: ServerResponse, ai: Assistant, slug: string) {
+function follow(res: ServerResponse, ai: Assistant, slug: string, mode: string) {
 	let unsubscribe: (() => void) | null = null;
-	unsubscribe = ai.subscribe(slug, (event: ChatEvent) => {
+	unsubscribe = ai.subscribe(slug, mode, (event: ChatEvent) => {
 		if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
 		if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
 		if (event.t === 'done') {

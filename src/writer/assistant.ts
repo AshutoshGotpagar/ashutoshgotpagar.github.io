@@ -28,7 +28,9 @@ type CardStatus = 'open' | 'applied' | 'dismissed';
 type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus };
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
 type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
-type Item = Mine | { kind: 'assistant' | 'note'; text: string } | Card | Compacted;
+type BriefNote = { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
+type Item = Mine | { kind: 'assistant' | 'note'; text: string } | Card | Compacted | BriefNote;
+type AgentInfo = { id: string; label: string; intro: string; starters: { label: string; message: string }[]; model: string; effort: string };
 
 /** 41k, 950, 1.2M: token counts as people read them. */
 const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -64,7 +66,20 @@ export function createAssistant(host: Host) {
 	let context = 0;
 
 	let items: Item[] = [];
+	/** The post and tab whose conversation is shown ("slug:mode"). */
 	let loadedFor: string | null = null;
+	/** The open tab: chat, interview, outline, draft, review or publish. Remembered per post. */
+	let mode = 'chat';
+	let agentList: AgentInfo[] = [];
+	const tabsEl = $('claude-tabs');
+	const modelEl = $('claude-model');
+	const modeKey = (slug: string) => `writer.claude-tab.${slug}`;
+	const currentKey = () => (host.slug() ? `${host.slug()}:${mode}` : null);
+	const qs = (k: string) => {
+		const [s, m] = k.split(':');
+		return `slug=${encodeURIComponent(s)}&mode=${m}`;
+	};
+	const info = () => agentList.find((a) => a.id === mode);
 	/** A reply is running on the server for the open post. */
 	let busy = false;
 	/** Our connection to that reply. Closing it doesn't stop Claude; stop() does. */
@@ -182,22 +197,113 @@ export function createAssistant(host: Host) {
 	}
 
 	async function load(force = false) {
-		const slug = host.slug();
-		if (!slug || (loadedFor === slug && !force)) return;
-		loadedFor = slug;
+		const k = currentKey();
+		if (!k || (loadedFor === k && !force)) return;
+		loadedFor = k;
 		items = [];
 		renderAll();
 		try {
-			const res = await fetch(`/__writer/ai/thread?slug=${slug}`);
+			if (!agentList.length) agentList = await (await fetch('/__writer/ai/agents')).json();
+			renderTabs();
+			const res = await fetch(`/__writer/ai/thread?${qs(k)}`);
 			const body = await res.json();
-			if (host.slug() !== slug) return;
+			if (currentKey() !== k) return;
 			items = body.display ?? [];
 			setUsage(body.cost ?? 0, body.context ?? 0);
 			renderAll();
-			if (body.busy) attach(slug);
+			refreshTabs();
+			if (body.busy) attach(k);
 		} catch (err) {
 			host.toast((err as Error).message, true);
 		}
+	}
+
+	// ----- tabs -----
+
+	/** One tab per agent; a dot marks tabs with a conversation, a pulse those still answering. */
+	function renderTabs() {
+		tabsEl.replaceChildren(
+			...agentList.map((a) => {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.role = 'tab';
+				b.dataset.mode = a.id;
+				b.textContent = a.label;
+				b.title = `${a.intro} (${a.model}, ${a.effort} effort)`;
+				b.setAttribute('aria-selected', String(a.id === mode));
+				b.addEventListener('click', () => switchMode(a.id));
+				return b;
+			}),
+		);
+		const a = info();
+		modelEl.textContent = a ? `${a.model} · ${a.effort}` : '';
+		modelEl.title = a ? `This tab uses Claude ${a.model} at ${a.effort} effort. Change it in .env (WRITER_MODEL_${a.id.toUpperCase()}, WRITER_EFFORT_${a.id.toUpperCase()}).` : '';
+		renderIntro();
+	}
+
+	async function refreshTabs() {
+		const slug = host.slug();
+		if (!slug) return;
+		const state = await fetch(`/__writer/ai/overview?slug=${encodeURIComponent(slug)}`)
+			.then((r) => r.json())
+			.catch(() => ({}));
+		if (host.slug() !== slug) return;
+		for (const b of tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
+			const s = state[b.dataset.mode!];
+			b.classList.toggle('has', !!s?.messages);
+			b.classList.toggle('answering', !!s?.busy && b.dataset.mode !== mode);
+		}
+	}
+
+	/** Shows another tab's conversation. A reply running in the old tab carries on. */
+	function switchMode(next: string) {
+		if (next === mode && loadedFor === currentKey()) return;
+		following?.abort();
+		following = null;
+		setBusy(false);
+		mode = next;
+		const slug = host.slug();
+		if (slug) localStorage.setItem(modeKey(slug), mode);
+		stick = true;
+		loadedFor = null;
+		items = [];
+		renderTabs();
+		renderAll();
+		setUsage(0, 0);
+		load();
+	}
+
+	/** The empty tab: what it does, and buttons to start it. */
+	function renderIntro() {
+		const a = info();
+		if (!a) return;
+		intro.replaceChildren();
+		const p = document.createElement('p');
+		p.innerHTML = `<strong>${escapeHtml(a.label)}.</strong> ${escapeHtml(a.intro)}`;
+		intro.append(p);
+		if (a.id === 'chat') {
+			const tip = document.createElement('p');
+			tip.className = 'tip';
+			tip.innerHTML = 'Claude is your editor, not your ghostwriter: nothing changes until you apply a card. To rewrite a passage in place, select it and press <kbd>Ctrl</kbd> <kbd>J</kbd>.';
+			intro.append(tip);
+		}
+		if (a.starters.length) {
+			const row = document.createElement('div');
+			row.className = 'starters';
+			for (const s of a.starters) {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.className = 'primary';
+				b.textContent = s.label;
+				b.addEventListener('click', () => send(s.message, s.label));
+				row.append(b);
+			}
+			intro.append(row);
+		}
+		const brief = document.createElement('p');
+		brief.className = 'tip';
+		brief.textContent = 'Every tab shares the brief: notes on this post that Claude keeps as you talk.';
+		intro.append(brief);
 	}
 
 	/** The header shows how much each new message re-reads (and, on the API, what the chat has cost). */
@@ -285,6 +391,7 @@ export function createAssistant(host: Host) {
 	function renderItem(it: Item, index = -1, opts: { editable?: boolean; last?: boolean } = {}): HTMLElement {
 		if (it.kind === 'card') return renderCard(it);
 		if (it.kind === 'compacted') return renderCompacted(it);
+		if (it.kind === 'brief') return renderBriefNote(it);
 		if (it.kind === 'note') {
 			const el = document.createElement('div');
 			el.className = 'msg note';
@@ -323,6 +430,28 @@ export function createAssistant(host: Host) {
 		);
 		turn.append(el, actions);
 		return turn;
+	}
+
+	/** A quiet line where Claude noted something in the brief or profile; opens it on click. */
+	function renderBriefNote(it: BriefNote): HTMLElement {
+		const el = document.createElement('button');
+		el.type = 'button';
+		el.className = 'brief-note';
+		el.title = it.target === 'brief' ? 'Open the brief' : 'Open what Claude knows about you';
+		const head = document.createElement('span');
+		head.className = 'brief-head';
+		head.textContent = `${it.target === 'brief' ? 'Noted in the brief' : 'Noted about you'} · ${it.section}`;
+		el.append(head);
+		for (const [sign, list] of [['+', it.added], ['−', it.removed]] as const) {
+			for (const text of list) {
+				const line = document.createElement('span');
+				line.className = sign === '+' ? 'added' : 'removed';
+				line.textContent = `${sign} ${text}`;
+				el.append(line);
+			}
+		}
+		el.addEventListener('click', () => openNotes(it.target));
+		return el;
 	}
 
 	/** A divider where the conversation was compacted; the summary opens below it. */
@@ -447,9 +576,9 @@ export function createAssistant(host: Host) {
 	async function setStatus(card: Card, status: CardStatus) {
 		card.status = status;
 		rerenderCard(card);
-		const slug = host.slug();
-		if (!slug) return;
-		await fetch(`/__writer/ai/card?slug=${slug}`, { method: 'POST', body: JSON.stringify({ id: card.id, status }) }).catch(
+		const k = currentKey();
+		if (!k) return;
+		await fetch(`/__writer/ai/card?${qs(k)}`, { method: 'POST', body: JSON.stringify({ id: card.id, status }) }).catch(
 			() => host.toast("Couldn't save the card's status.", true),
 		);
 	}
@@ -633,11 +762,13 @@ export function createAssistant(host: Host) {
 		setBusy(true);
 		renderAll();
 		setWorking('Claude is thinking…');
-		const res = fetch(`/__writer/ai/chat?slug=${slug}`, {
+		const k = currentKey()!;
+		const res = fetch(`/__writer/ai/chat?${qs(k)}`, {
 			method: 'POST',
 			body: JSON.stringify({ message, label, post: host.post(), selection: sel, rewindTo: opts.rewindTo }),
 		});
-		await follow(slug, res);
+		setTimeout(refreshTabs, 300);
+		await follow(k, res);
 		return true;
 	}
 
@@ -647,15 +778,15 @@ export function createAssistant(host: Host) {
 	}
 
 	/** Re-attaches to a reply that is still running (after opening the post again, or a reload). */
-	async function attach(slug: string) {
+	async function attach(k: string) {
 		if (busy) return;
 		setBusy(true);
 		setWorking('Claude is still answering…');
-		await follow(slug, fetch(`/__writer/ai/stream?slug=${slug}`));
+		await follow(k, fetch(`/__writer/ai/stream?${qs(k)}`));
 	}
 
 	/** Renders a reply's events as they arrive. Leaving (another post) just stops watching. */
-	async function follow(slug: string, request: Promise<Response>) {
+	async function follow(k: string, request: Promise<Response>) {
 		following?.abort();
 		const watching = (following = new AbortController());
 		let reply: { item: Item & { kind: 'assistant' }; el: HTMLElement } | null = null;
@@ -717,8 +848,12 @@ export function createAssistant(host: Host) {
 						if (frame) flush();
 						reply = null;
 						setWorking('Compacting the conversation…');
-					} else if (event.t === 'compacted') {
-						add(event.item, renderCompacted(event.item));
+						} else if (event.t === 'compacted') {
+							add(event.item, renderCompacted(event.item));
+						} else if (event.t === 'brief') {
+							if (frame) flush();
+							reply = null;
+							add(event.item, renderBriefNote(event.item));
 					} else if (event.t === 'done') {
 						setUsage(event.total, event.context ?? context);
 					}
@@ -732,22 +867,23 @@ export function createAssistant(host: Host) {
 			// Still on this post: show the conversation exactly as the server saved it (this also adds
 			// Edit, Retry and Copy). On another post, that post's own state was loaded instead.
 			// Busy until then, so nothing can be clicked on a chat that is about to be re-rendered.
-			if (!watching.signal.aborted && host.slug() === slug) {
-				await resync(slug, true);
-			}
+				if (!watching.signal.aborted && currentKey() === k) {
+					await resync(k, true);
+				}
+				refreshTabs();
 		}
 	}
 
 	/** Reloads the saved conversation without jumping the scroll position. `finished`: a reply just ended. */
-	async function resync(slug: string, finished = false) {
+	async function resync(k: string, finished = false) {
 		try {
-			const body = await (await fetch(`/__writer/ai/thread?slug=${slug}`)).json();
-			if (host.slug() !== slug) return;
+			const body = await (await fetch(`/__writer/ai/thread?${qs(k)}`)).json();
+			if (currentKey() !== k) return;
 			if (finished) setBusy(false);
 			items = body.display ?? [];
 			setUsage(body.cost ?? total, body.context ?? context);
 			renderAll();
-			if (body.busy) attach(slug);
+			if (body.busy) attach(k);
 		} catch {
 			if (finished) setBusy(false);
 			renderAll();
@@ -756,8 +892,8 @@ export function createAssistant(host: Host) {
 
 	/** Stops the reply on the server; the stream then ends with "Stopped." */
 	function stop() {
-		const slug = host.slug();
-		if (slug && busy) fetch(`/__writer/ai/stop?slug=${slug}`, { method: 'POST' });
+		const k = currentKey();
+		if (k && busy) fetch(`/__writer/ai/stop?${qs(k)}`, { method: 'POST' });
 	}
 
 	/** Edit in place: the bubble becomes a text box; sending rewinds to just before it. */
@@ -871,33 +1007,28 @@ export function createAssistant(host: Host) {
 	});
 	stopBtn.addEventListener('click', stop);
 
+	// New chat: this tab starts fresh. The old conversation is archived (Past chats), and the
+	// brief keeps what mattered from it.
 	$('claude-new').addEventListener('click', async () => {
-		const slug = host.slug();
-		if (!slug || busy) return;
-		if (
-			items.length &&
-			!(await confirmDialog({
-				title: 'Start a new chat?',
-				body: ['This conversation and its cards are deleted. Your post stays as it is.'],
-				confirm: 'Delete and start again',
-				danger: true,
-			}))
-		)
-			return;
-		await fetch(`/__writer/ai/thread?slug=${slug}`, { method: 'DELETE' });
+		const k = currentKey();
+		if (!k || busy || !items.length) return;
+		const res = await fetch(`/__writer/ai/new?${qs(k)}`, { method: 'POST' });
+		if (!res.ok) return host.toast((await res.json().catch(() => ({}))).error ?? "Couldn't start a new chat.", true);
 		await load(true);
 		setUsage(0, 0);
+		refreshTabs();
+		host.toast('Started a new chat. The old one is in Past chats.');
 	});
 
 	// Compact: like Claude's /compact. Summarizes the conversation so each new message re-reads less.
 	compactBtn.addEventListener('click', async () => {
-		const slug = host.slug();
-		if (!slug || busy) return;
+		const k = currentKey();
+		if (!k || busy) return;
 		setBusy(true);
 		setWorking('Compacting the conversation…');
 		scrollDown(true);
 		try {
-			const res = await fetch(`/__writer/ai/compact?slug=${slug}`, { method: 'POST' });
+			const res = await fetch(`/__writer/ai/compact?${qs(k)}`, { method: 'POST' });
 			const body = await res.json();
 			if (!res.ok) throw new Error(body.error ?? res.statusText);
 			setUsage(body.total ?? total, body.context ?? context);
@@ -905,13 +1036,194 @@ export function createAssistant(host: Host) {
 			host.toast(`Couldn't compact: ${(err as Error).message}`, true);
 		} finally {
 			setBusy(false);
-			if (host.slug() === slug) await resync(slug);
+			if (currentKey() === k) await resync(k);
 		}
 	});
 
+	// A chip does one job, in the tab for that job: clicking it there or typing it there is the same.
 	for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) {
-		b.addEventListener('click', () => send(ACTIONS[b.dataset.action!], b.textContent!.trim()));
+		b.addEventListener('click', async () => {
+			const action = ACTIONS[b.dataset.action!];
+			if (action.mode !== mode) switchMode(action.mode);
+			await load();
+			send(action.message, b.textContent!.trim());
+		});
 	}
+
+	// ----- the brief, his profile, and past chats -----
+
+	const notesEl = $('claude-notes');
+	const notesText = $<HTMLTextAreaElement>('claude-notes-text');
+	const notesHint = $('claude-notes-hint');
+	let notesWhich: 'brief' | 'profile' = 'brief';
+	let notesDirty = false;
+	const archiveEl = $('claude-archive');
+	const archiveBody = $('claude-archive-body');
+
+	function closeOverlays() {
+		notesEl.hidden = true;
+		archiveEl.hidden = true;
+	}
+
+	/** The brief (or his profile) as Markdown he can edit. Saved when he leaves it. */
+	async function openNotes(which: 'brief' | 'profile' = 'brief') {
+		const slug = host.slug();
+		if (which === 'brief' && !slug) return host.toast('Open a post first: each post has its own brief.', true);
+		if (!notesEl.hidden && notesDirty) await saveNotes();
+		archiveEl.hidden = true;
+		notesWhich = which;
+		for (const b of notesEl.querySelectorAll<HTMLButtonElement>('[data-which]')) b.setAttribute('aria-pressed', String(b.dataset.which === which));
+		notesHint.textContent =
+			which === 'brief'
+				? 'Notes on this post that every tab reads instead of the whole conversation. Claude adds to it as you talk; change anything. One "- " line per item.'
+				: 'Facts about you and your setup that every post can use, so Claude doesn’t ask again. Keep private details (emails, keys, hostnames) out.';
+		notesText.value = '';
+		notesText.disabled = true;
+		notesEl.hidden = false;
+		try {
+			const res = await fetch(`/__writer/ai/notes?which=${which}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}`);
+			const body = await res.json();
+			if (!res.ok) throw new Error(body.error ?? res.statusText);
+			notesText.value = body.text ?? '';
+			notesDirty = false;
+		} catch (err) {
+			host.toast(`Couldn't open it: ${(err as Error).message}`, true);
+		} finally {
+			notesText.disabled = false;
+			notesText.focus();
+		}
+	}
+
+	async function saveNotes() {
+		const slug = host.slug();
+		const res = await fetch(`/__writer/ai/notes?which=${notesWhich}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}`, {
+			method: 'PUT',
+			body: JSON.stringify({ text: notesText.value }),
+		});
+		if (!res.ok) return host.toast("Couldn't save.", true);
+		notesText.value = (await res.json()).text;
+		notesDirty = false;
+		host.toast('Saved.');
+	}
+
+	notesText.addEventListener('input', () => (notesDirty = true));
+	for (const b of notesEl.querySelectorAll<HTMLButtonElement>('[data-which]')) {
+		b.addEventListener('click', () => openNotes(b.dataset.which as 'brief' | 'profile'));
+	}
+	$('claude-notes-save').addEventListener('click', saveNotes);
+	$('claude-notes-close').addEventListener('click', async () => {
+		if (notesDirty) await saveNotes();
+		notesEl.hidden = true;
+	});
+	$('claude-brief').addEventListener('click', () => (notesEl.hidden ? openNotes('brief') : $('claude-notes-close').click()));
+
+	/** Conversations started over with New chat, for this post: view, reopen or delete. */
+	async function openArchive() {
+		const slug = host.slug();
+		if (!slug) return;
+		notesEl.hidden = true;
+		archiveEl.hidden = false;
+		archiveBody.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Loading…' }));
+		const list: { id: string; mode: string; title: string; archived: string; messages: number }[] = await fetch(
+			`/__writer/ai/archive?slug=${encodeURIComponent(slug)}`,
+		)
+			.then((r) => r.json())
+			.catch(() => []);
+		if (host.slug() !== slug) return;
+		if (!list.length) {
+			archiveBody.replaceChildren(
+				Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No past chats for this post. New chat puts the current conversation here.' }),
+			);
+			return;
+		}
+		archiveBody.replaceChildren(
+			...list.map((a) => {
+				const row = document.createElement('div');
+				row.className = 'archive-row';
+				const what = document.createElement('div');
+				what.className = 'archive-what';
+				const title = document.createElement('strong');
+				title.textContent = a.title;
+				const meta = document.createElement('span');
+				meta.className = 'hint';
+				const tab = agentList.find((x) => x.id === a.mode)?.label ?? a.mode;
+				meta.textContent = `${tab} · ${a.messages} message${a.messages === 1 ? '' : 's'} · ${new Date(a.archived).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
+				what.append(title, meta);
+				const actions = document.createElement('div');
+				actions.className = 'archive-actions';
+				const btn = (label: string, fn: () => void, cls = 'small') => {
+					const b = document.createElement('button');
+					b.type = 'button';
+					b.className = cls;
+					b.textContent = label;
+					b.addEventListener('click', fn);
+					actions.append(b);
+				};
+				btn('View', () => viewArchived(slug, a.id, a.title));
+				btn('Reopen', () => reopen(slug, a.id), 'small primary');
+				btn('Delete', () => deleteArchived(slug, a.id), 'small quiet');
+				row.append(what, actions);
+				return row;
+			}),
+		);
+	}
+
+	async function viewArchived(slug: string, id: string, title: string) {
+		const body = await (await fetch(`/__writer/ai/archived?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}`)).json();
+		const back = document.createElement('button');
+		back.type = 'button';
+		back.className = 'small quiet';
+		back.textContent = '← Past chats';
+		back.addEventListener('click', openArchive);
+		const head = document.createElement('div');
+		head.className = 'archive-view-head';
+		const t = document.createElement('strong');
+		t.textContent = title;
+		head.append(back, t);
+		const log = document.createElement('div');
+		log.className = 'archive-log';
+		for (const it of (body.display ?? []) as Item[]) {
+			const el = renderItem(it);
+			// Read-only: nothing in an old conversation acts on the post.
+			el.querySelectorAll('.card-actions, .msg-actions').forEach((x) => x.remove());
+			if (el.tagName === 'BUTTON') (el as HTMLButtonElement).disabled = true;
+			log.append(el);
+		}
+		archiveBody.replaceChildren(head, log);
+	}
+
+	async function reopen(slug: string, id: string) {
+		if (busy) return host.toast('Claude is still answering in this tab. Wait, or press Stop.', true);
+		const res = await fetch(`/__writer/ai/reopen?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}`, { method: 'POST' });
+		const body = await res.json();
+		if (!res.ok) return host.toast(body.error ?? "Couldn't reopen it.", true);
+		archiveEl.hidden = true;
+		switchMode(body.mode);
+		await load(true);
+		host.toast('Reopened. The chat that was open is in Past chats.');
+	}
+
+	async function deleteArchived(slug: string, id: string) {
+		const ok = await confirmDialog({
+			title: 'Delete this past chat?',
+			body: ['The conversation and its cards are deleted for good. Your post and the brief stay as they are.'],
+			confirm: 'Delete',
+			danger: true,
+		});
+		if (!ok) return;
+		await fetch(`/__writer/ai/archived?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+		openArchive();
+	}
+
+	$('claude-history').addEventListener('click', () => (archiveEl.hidden ? openArchive() : (archiveEl.hidden = true)));
+	$('claude-archive-close').addEventListener('click', () => (archiveEl.hidden = true));
+	pane.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && (!notesEl.hidden || !archiveEl.hidden)) {
+			e.stopPropagation();
+			if (!notesEl.hidden) $('claude-notes-close').click();
+			else archiveEl.hidden = true;
+		}
+	});
 
 	// Ctrl+J: ask Claude about the selection, inline.
 	window.addEventListener('keydown', (e) => {
@@ -942,8 +1254,12 @@ export function createAssistant(host: Host) {
 			setBusy(false);
 			stick = true;
 			syncEnabled();
+			closeOverlays();
+			const slug = host.slug();
+			mode = (slug && localStorage.getItem(modeKey(slug))) || 'chat';
 			loadedFor = null;
 			items = [];
+			if (agentList.length) renderTabs();
 			renderAll();
 			setUsage(0, 0);
 			if (layout.pane() === 'claude') load();
@@ -951,17 +1267,14 @@ export function createAssistant(host: Host) {
 	};
 }
 
-const ACTIONS: Record<string, string> = {
-	interview:
-		"Interview me so I can write this post. Ask me one question at a time about what I did, why, what went wrong and what I learned. After five or six answers, offer an outline built from them with insert_text.",
-	outline:
-		"Suggest an outline for this post from what's there so far. Offer it with insert_text as ## headings, each with a line of notes under it, and tell me in one sentence what angle it takes.",
-	review:
-		'Review this draft like a good editor. Leave up to eight cards on the passages that matter most, most important first: unclear or wrong points, missing context, a weak opening, places to cut. Then give me a two-sentence overall verdict.',
-	title:
-		'Suggest titles for this post, and separately a one-line description under 160 characters, with set_field. Make them concrete and specific, not clickbait.',
-	publish:
-		"Check whether this post is ready to publish: typos and grammar, broken Markdown, code blocks without a language, images without alt text, technical claims that look wrong, a weak opening or ending. Fix small things with suggest_edit cards, and finish with a short checklist of what's left.",
+/** The chips under the chat: each one's tab, and the message it sends there. */
+const ACTIONS: Record<string, { mode: string; message: string }> = {
+	interview: { mode: 'interview', message: 'Interview me about this post.' },
+	outline: { mode: 'outline', message: 'Suggest an outline for this post.' },
+	draft: { mode: 'draft', message: 'Draft the next section that needs writing.' },
+	review: { mode: 'review', message: 'Review this draft.' },
+	title: { mode: 'publish', message: 'Suggest titles and a description for this post.' },
+	publish: { mode: 'publish', message: 'Is this ready to publish?' },
 };
 
 /** Inline Markdown as the plain text a reader sees; line breaks and list markers stay. */

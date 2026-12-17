@@ -1,0 +1,131 @@
+// The brief: short notes about one post that every assistant reads instead of the whole
+// conversation (.writer/briefs/<slug>.md), and the profile: facts about the author and his
+// setup shared by all posts (.writer/profile.md). Both are plain Markdown he can edit: a
+// "## Section" heading per section and a "- " bullet per item.
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export const BRIEF_SECTIONS = ['Facts', 'Angle', 'Decisions', 'Open questions', 'Sources', 'Rejected'] as const;
+/** Sections Claude maintains. Rejected is kept by the app: what he dismissed. */
+export const CLAUDE_BRIEF_SECTIONS = BRIEF_SECTIONS.filter((s) => s !== 'Rejected');
+export const PROFILE_SECTIONS = ['About him', 'Setup', 'Preferences'] as const;
+
+export type Notes = Map<string, string[]>;
+
+const HINTS: Record<string, string> = {
+	Facts: 'What he told you, in his words where possible.',
+	Angle: 'Who the post is for, its point, its tone.',
+	Decisions: 'Structure and choices agreed.',
+	'Open questions': "What's still unknown.",
+	Sources: 'Files and pages read, and what each gave.',
+	Rejected: 'Suggestions he dismissed, so they are not made again.',
+	'About him': 'Who he is and what he works on.',
+	Setup: 'His machines, OS and tools.',
+	Preferences: 'How he likes to write and work.',
+};
+
+export function parseNotes(md: string, sections: readonly string[]): Notes {
+	const notes: Notes = new Map(sections.map((s) => [s, []]));
+	let current: string | null = null;
+	for (const raw of md.split('\n')) {
+		const line = raw.trimEnd();
+		const heading = line.match(/^#{2,3}\s+(.+?)\s*$/);
+		if (heading) {
+			const name = heading[1];
+			current = sections.find((s) => s.toLowerCase() === name.toLowerCase()) ?? name;
+			if (!notes.has(current)) notes.set(current, []);
+			continue;
+		}
+		if (!current || !line.trim() || /^#\s/.test(line) || /^_.*_$/.test(line.trim())) continue;
+		const item = line.replace(/^\s*[-*+]\s+/, '').trim();
+		if (item) notes.get(current)!.push(item);
+	}
+	return notes;
+}
+
+/** As Markdown. `forPrompt` leaves out empty sections and the hints. */
+export function formatNotes(title: string, notes: Notes, forPrompt = false): string {
+	const out: string[] = [`# ${title}`];
+	for (const [section, items] of notes) {
+		if (forPrompt && !items.length) continue;
+		out.push('', `## ${section}`);
+		if (!forPrompt && HINTS[section]) out.push(`_${HINTS[section]}_`);
+		for (const item of items) out.push(`- ${item}`);
+	}
+	return `${out.join('\n')}\n`;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').replace(/[.。]$/, '').trim();
+
+/** Adds and removes items. Removal matches the item's text, or its start. Returns what changed. */
+export function changeNotes(notes: Notes, section: string, add: string[], remove: string[]) {
+	const items = notes.get(section) ?? [];
+	const removed: string[] = [];
+	for (const r of remove) {
+		const key = norm(r);
+		if (!key) continue;
+		const at = items.findIndex((i) => norm(i) === key) >= 0 ? items.findIndex((i) => norm(i) === key) : items.findIndex((i) => norm(i).startsWith(key));
+		if (at >= 0) removed.push(...items.splice(at, 1));
+	}
+	const added: string[] = [];
+	for (const a of add) {
+		const text = a.replace(/\s+/g, ' ').trim();
+		if (text && !items.some((i) => norm(i) === norm(text))) {
+			items.push(text);
+			added.push(text);
+		}
+	}
+	notes.set(section, items);
+	return { added, removed };
+}
+
+export class NotesStore {
+	constructor(private root: string) {}
+
+	private briefFile(slug: string) {
+		return path.join(this.root, '.writer', 'briefs', `${slug}.md`);
+	}
+	private profileFile() {
+		return path.join(this.root, '.writer', 'profile.md');
+	}
+
+	async brief(slug: string): Promise<Notes> {
+		return parseNotes(await readFile(this.briefFile(slug), 'utf8').catch(() => ''), BRIEF_SECTIONS);
+	}
+	async profile(): Promise<Notes> {
+		return parseNotes(await readFile(this.profileFile(), 'utf8').catch(() => ''), PROFILE_SECTIONS);
+	}
+
+	async saveBrief(slug: string, notes: Notes) {
+		await mkdir(path.dirname(this.briefFile(slug)), { recursive: true });
+		await writeFile(this.briefFile(slug), formatNotes('Brief', notes));
+	}
+	async saveProfile(notes: Notes) {
+		await mkdir(path.dirname(this.profileFile()), { recursive: true });
+		await writeFile(this.profileFile(), formatNotes('About the author', notes));
+	}
+
+	/** The Markdown as he edits it, with every section shown. */
+	async text(which: 'brief' | 'profile', slug?: string) {
+		return which === 'brief' ? formatNotes('Brief', await this.brief(slug!)) : formatNotes('About the author', await this.profile());
+	}
+	async setText(which: 'brief' | 'profile', md: string, slug?: string) {
+		if (which === 'brief') await this.saveBrief(slug!, parseNotes(md, BRIEF_SECTIONS));
+		else await this.saveProfile(parseNotes(md, PROFILE_SECTIONS));
+	}
+
+	async removeBrief(slug: string) {
+		await rm(this.briefFile(slug), { force: true });
+	}
+
+	/** Changes one section; returns what changed. */
+	async change(which: 'brief' | 'profile', slug: string, section: string, add: string[], remove: string[]) {
+		const notes = which === 'brief' ? await this.brief(slug) : await this.profile();
+		const changed = changeNotes(notes, section, add, remove);
+		if (changed.added.length || changed.removed.length) {
+			if (which === 'brief') await this.saveBrief(slug, notes);
+			else await this.saveProfile(notes);
+		}
+		return changed;
+	}
+}

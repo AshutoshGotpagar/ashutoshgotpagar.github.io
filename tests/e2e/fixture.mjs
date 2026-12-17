@@ -71,19 +71,24 @@ export function makeFixture(n = 0) {
 	const slug = n ? `e2e-layout-fixture-${n}` : 'e2e-layout-fixture';
 	const title = n ? `Layout fixture ${n} (safe to delete)` : 'Layout fixture (safe to delete)';
 	const post = join(ROOT, 'src/content/blog', `${slug}.md`);
-	const chatFile = join(ROOT, '.writer/ai', `${slug}.json`);
+	// The Chat tab's conversation; New chat in the tests adds an archive folder beside it.
+	const chatDir = join(ROOT, '.writer/ai', slug);
+	const chatFile = join(chatDir, 'chat.json');
+	const brief = join(ROOT, '.writer/briefs', `${slug}.md`);
 	return {
 		slug,
 		title,
 		setup() {
 			writeFileSync(post, `---\ntitle: '${title}'\ndescription: ''\npubDate: 2026-01-01\ndraft: true\n---\n\n${body}`);
-			mkdirSync(join(ROOT, '.writer/ai'), { recursive: true });
+			rmSync(chatDir, { recursive: true, force: true });
+			mkdirSync(chatDir, { recursive: true });
 			writeFileSync(chatFile, JSON.stringify(chat, null, '\t'));
 		},
 		/** Delete only this fixture's own files. */
 		remove() {
 			rmSync(post, { force: true });
-			rmSync(chatFile, { force: true });
+			rmSync(chatDir, { recursive: true, force: true });
+			rmSync(brief, { force: true });
 		},
 	};
 }

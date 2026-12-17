@@ -1,6 +1,7 @@
-// A tiny MCP server (stdio, no dependencies) that gives Claude Code the writer's card tools:
-// suggest_edit, comment, insert_text and set_field. It only acknowledges each call. The dev
-// server reads the calls from Claude Code's output stream and shows them as cards.
+// A tiny MCP server (stdio, no dependencies) that gives Claude Code the writer's tools: the
+// cards (suggest_edit, comment, insert_text, set_field) and the brief and profile notes. It
+// only acknowledges each call. The dev server reads the calls from Claude Code's output
+// stream, shows cards and saves notes.
 // Tool definitions come from ai.ts through the WRITER_TOOLS environment variable.
 import { createInterface } from 'node:readline';
 
@@ -59,7 +60,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			}
 			const issue = problem(tool, params.arguments);
 			reply(id, {
-				content: [{ type: 'text', text: issue ?? 'Shown to the author as a card.' }],
+				content: [{ type: 'text', text: issue ?? tool.ack ?? 'Shown to the author as a card.' }],
 				...(issue ? { isError: true } : {}),
 			});
 			break;

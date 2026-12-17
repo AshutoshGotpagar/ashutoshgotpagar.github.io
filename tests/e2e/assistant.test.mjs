@@ -54,6 +54,11 @@ const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click(
 const clickText = (sel, text) =>
 	js(`[...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.textContent.trim() === ${JSON.stringify(text)}).click()`);
 const editorText = () => js(`document.querySelector('#editor .ProseMirror').innerText`);
+const tab = async (label) => {
+	await clickText('#claude-tabs button', label);
+	await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]')?.textContent === ${JSON.stringify(label)}`, `${label} tab`);
+	await sleep(400);
+};
 let fails = 0;
 const ok = (cond, label) => {
 	if (!cond) fails++;
@@ -159,8 +164,15 @@ await sleep(1500);
 // 9. Reload: the conversation and card states persist
 await navigate(page, `${BASE}/write?post=ai-test-post`);
 await sleep(2500);
-await waitFor(`document.querySelectorAll('#claude-log .card').length === 4`, 'cards after reload');
-ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied') && document.querySelector('#claude-log .card.set_field').classList.contains('applied')`), 'after a reload, the chat and card states are restored');
+// Each chip ran in its own tab; the page reopens the last one used.
+await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]')?.textContent === 'Outline' && document.querySelectorAll('#claude-log .card').length === 1`, 'the Outline tab and its card after reload');
+ok(await js(`document.querySelector('#claude-log .card.insert_text').classList.contains('applied')`), 'after a reload, the last tab used is open, with its card applied');
+await tab('Publish check');
+await waitFor(`!!document.querySelector('#claude-log .card.set_field')`, 'title card in Publish check');
+ok(await js(`document.querySelector('#claude-log .card.set_field').classList.contains('applied')`), 'the Title & description chip ran in the Publish check tab');
+await tab('Review');
+await waitFor(`document.querySelectorAll('#claude-log .card').length === 2`, 'review cards');
+ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied')`), 'the Review tab kept its cards and their states');
 ok(/^Context \d+(k)? · ≈ \$/.test(await js(`document.getElementById('claude-cost').textContent`)), `context and cost shown (${await js(`document.getElementById('claude-cost').textContent`)})`);
 await shot('c6-reloaded');
 
@@ -168,6 +180,10 @@ await shot('c6-reloaded');
 //     message starts from the summary in a fresh history.
 const header = () => js(`document.getElementById('claude-cost').textContent`);
 const ctxOf = (t) => { const m = /Context (\d+)(k?)/.exec(t); return m ? Number(m[1]) * (m[2] ? 1000 : 1) : 0; };
+// A long message first, so there is something to compact in this tab.
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'Some notes: ' + 'the old build took ages. '.repeat(700); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'long message sent');
+await busyDone();
 const ctxBefore = ctxOf(await header());
 ok(await js(`!document.getElementById('claude-compact').hidden`), 'a Compact button is shown once there is a conversation');
 await click('#claude-compact');
@@ -313,6 +329,97 @@ await sleep(1800);
 const undone = readFileSync(POST, 'utf8');
 ok(/- Switching should be quick and easy\./.test(undone) && !/1\. Switching/.test(undone), 'Undo of the list change brings the bullets back');
 ok(await js(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 2`), 'undone cards are open again');
+
+// 19. Tabs: each job has its own conversation, model and effort; all of them share the brief.
+const PROFILE = join(ROOT, '.writer/profile.md');
+const BRIEF = join(ROOT, '.writer/briefs', `${SLUG}.md`);
+// Without this test's line, even if a crashed run left it behind; put back as it was at the end.
+const profileBefore = existsSync(PROFILE) ? readFileSync(PROFILE, 'utf8').replace(/^- E2E: .*\n/gm, '') : null;
+if (profileBefore !== null) writeFileSync(PROFILE, profileBefore);
+const sentTo = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body;
+await tab('Interview');
+await sleep(500);
+ok(await js(`document.querySelector('#claude-tabs [aria-selected=true]').textContent === 'Interview' && !document.getElementById('claude-intro').hidden`), 'the Interview tab opens empty, with its intro');
+ok(await js(`document.getElementById('claude-model').textContent.toLowerCase() === 'sonnet · low'`), 'the header shows the tab\'s model and effort (Sonnet, low)');
+await js(`[...document.querySelectorAll('#claude-intro .starters button')].find(b => b.textContent === 'Interview me').click()`);
+await waitFor(`document.querySelectorAll('#claude-log .brief-note').length >= 2`, 'brief notes in the chat');
+await busyDone();
+const interviewReq = sentTo();
+ok(interviewReq.model === 'claude-sonnet-5-5' && interviewReq.output_config?.effort === 'low', `Interview runs on Sonnet at low effort (${interviewReq.model}, ${interviewReq.output_config?.effort})`);
+ok(interviewReq.tools.map((t) => t.name).sort().join() === 'update_brief,update_profile', 'Interview gets only the brief and profile tools');
+ok(readFileSync(BRIEF, 'utf8').includes('- He moved the site in one weekend.'), 'the fact is saved in the brief file');
+ok(readFileSync(PROFILE, 'utf8').includes('E2E: writes on a test laptop'), 'the setup fact is saved in the profile');
+ok(await js(`[...document.querySelectorAll('#claude-log .brief-note')].some(n => n.textContent.includes('Noted in the brief · Facts') && n.textContent.includes('one weekend'))`), 'the chat shows what was noted');
+await shot('c11-interview');
+// Another tab reads the brief without the interview's conversation.
+await tab('Chat');
+await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]').textContent === 'Chat'`, 'chat tab');
+await sleep(600);
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'BRIEF CHECK'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.getElementById('claude-log').textContent.includes('Brief says') || document.getElementById('claude-log').textContent.includes('Brief is silent')`, 'brief check reply');
+await busyDone();
+ok((await js(`document.getElementById('claude-log').textContent`)).includes('Brief says: one weekend.'), 'the Chat tab sees the brief the Interview tab wrote');
+ok(await js(`document.querySelector('#claude-tabs button[data-mode=interview]').classList.contains('has')`), 'the Interview tab is marked as having a conversation');
+// Review: Opus at high effort, cards only.
+await tab('Review');
+await sleep(800);
+ok(await js(`document.getElementById('claude-model').textContent.toLowerCase() === 'opus · high'`), 'Review shows Opus, high');
+// The brief, by hand.
+await click('#claude-brief');
+await waitFor(`!document.getElementById('claude-notes').hidden && document.getElementById('claude-notes-text').value.includes('one weekend')`, 'brief editor');
+await js(`(() => { const t = document.getElementById('claude-notes-text'); t.value = t.value.replace('- He moved the site in one weekend.', '- He moved the site in one weekend.\\n- Typed by hand.'); t.dispatchEvent(new Event('input')); })()`);
+await click('#claude-notes-close');
+await sleep(500);
+ok(readFileSync(BRIEF, 'utf8').includes('- Typed by hand.') && (await js(`document.getElementById('claude-notes').hidden`)), 'edits to the brief save when it closes');
+await shot('c12-review-tab');
+// Dismissed suggestions go under Rejected.
+await tab('Chat');
+await sleep(800);
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'STRUCTURE again'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 3`, 'cards to dismiss');
+await busyDone();
+await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.open')].find(c => c.textContent.includes('Remove me please')); [...c.querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click(); })()`);
+await sleep(500);
+ok(/## Rejected\n(_.*_\n)?- suggest_edit on "Remove me please\./.test(readFileSync(BRIEF, 'utf8')), 'a dismissed suggestion is listed under Rejected in the brief');
+// New chat archives; Past chats can view, reopen and delete.
+const chatMessages = await js(`document.querySelectorAll('#claude-log .msg.user').length`);
+await click('#claude-new');
+await waitFor(`!document.getElementById('claude-intro').hidden && !document.querySelector('#claude-log .msg')`, 'fresh chat');
+ok(true, 'New chat empties the tab');
+await click('#claude-history');
+await waitFor(`document.querySelectorAll('#claude-archive .archive-row').length === 1`, 'one past chat');
+ok((await js(`document.querySelector('#claude-archive .archive-row').textContent`)).includes(`Chat · ${chatMessages} message`), 'Past chats lists it with its tab and size');
+await js(`[...document.querySelectorAll('#claude-archive .archive-row button')].find(b => b.textContent === 'View').click()`);
+await waitFor(`document.querySelectorAll('#claude-archive .archive-log .msg.user').length === ${chatMessages}`, 'archived conversation shown');
+ok(await js(`!document.querySelector('#claude-archive .archive-log .card-actions') && !document.querySelector('#claude-archive .archive-log .msg-actions')`), 'a past chat is read-only (no Apply or Edit)');
+await shot('c13-past-chat');
+await js(`[...document.querySelectorAll('#claude-archive button')].find(b => b.textContent === '← Past chats').click()`);
+await waitFor(`document.querySelectorAll('#claude-archive .archive-row').length === 1`, 'list again');
+await js(`[...document.querySelectorAll('#claude-archive .archive-row button')].find(b => b.textContent === 'Reopen').click()`);
+await waitFor(`document.querySelectorAll('#claude-log .msg.user').length === ${chatMessages}`, 'reopened');
+ok(await js(`document.getElementById('claude-archive').hidden`), 'Reopen brings the conversation back into the tab');
+await click('#claude-new');
+await sleep(500);
+await click('#claude-history');
+await waitFor(`document.querySelectorAll('#claude-archive .archive-row').length === 1`, 'archived again');
+await js(`[...document.querySelectorAll('#claude-archive .archive-row button')].find(b => b.textContent === 'Delete').click()`);
+await waitFor(`document.getElementById('confirm-dialog').open`, 'delete confirmation');
+await click('#confirm-ok');
+await waitFor(`!!document.querySelector('#claude-archive .hint') && !document.querySelector('#claude-archive .archive-row')`, 'deleted');
+ok(true, 'deleting a past chat asks first, then removes it');
+await click('#claude-archive-close');
+// Editing a message takes back what it noted in the brief.
+await tab('Interview');
+await waitFor(`document.querySelectorAll('#claude-log .msg.user').length === 1`, 'interview conversation');
+await js(`[...document.querySelector('#claude-log .turn.mine').querySelectorAll('.msg-actions button')].find(b => b.textContent === 'Edit').click()`);
+await js(`(() => { const ta = document.querySelector('#claude-log .edit-box textarea'); ta.value = 'Ask me about the build instead.'; ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+await waitFor(`[...document.querySelectorAll('#claude-log .msg.user')].some(e => e.textContent.startsWith('Ask me about the build'))`, 'edited interview message');
+await busyDone();
+ok(!readFileSync(BRIEF, 'utf8').includes('one weekend') && !readFileSync(PROFILE, 'utf8').includes('E2E: writes on a test laptop'), 'editing the message takes its notes back out of the brief and profile');
+ok(readFileSync(BRIEF, 'utf8').includes('- Typed by hand.'), 'what he typed into the brief stays');
+// Put his profile back as it was.
+if (profileBefore === null) rmSync(PROFILE, { force: true });
+else writeFileSync(PROFILE, profileBefore);
 
 console.log(`${fails} failed; page errors:`, JSON.stringify(errors));
 await b.close();

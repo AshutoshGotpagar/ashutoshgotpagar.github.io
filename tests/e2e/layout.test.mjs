@@ -116,12 +116,14 @@ ok(slash && slash.top >= 48 && slash.bottom <= slash.h, `slash menu fits on scre
 await shot('slash');
 await key('Escape', 'Escape', 0, 27); await key('Backspace', 'Backspace', 0, 8); await sleep(200);
 
-// new chat confirm (cancel)
-await js(`document.getElementById('claude-new').click()`); await sleep(300);
-ok(await js(`document.getElementById('confirm-dialog').open && document.getElementById('confirm-ok').classList.contains('danger')`), 'New chat asks first, with a red delete button');
-await shot('newchat');
-await js(`document.getElementById('confirm-cancel').click()`); await sleep(300);
-ok(await js(`document.querySelectorAll('#claude-log .card').length > 3`), 'cancelling keeps the chat');
+// New chat archives (nothing is deleted, so it doesn't ask); Past chats brings it back
+await js(`document.getElementById('claude-new').click()`); await sleep(600);
+ok(await js(`!document.getElementById('confirm-dialog').open && !document.querySelector('#claude-log .card') && !document.getElementById('claude-intro').hidden`), 'New chat starts the tab over without asking');
+await js(`document.getElementById('claude-history').click()`); await sleep(600);
+ok(await js(`document.querySelectorAll('#claude-archive .archive-row').length === 1`), 'the old chat is in Past chats');
+await shot('pastchats');
+await js(`[...document.querySelectorAll('#claude-archive .archive-row button')].find(b => b.textContent === 'Reopen').click()`); await sleep(800);
+ok(await js(`document.querySelectorAll('#claude-log .card').length > 3 && document.getElementById('claude-archive').hidden`), 'Reopen brings the chat back');
 
 // narrow window: drawer + overlay behaviour
 await size(746, 750); await sleep(500);

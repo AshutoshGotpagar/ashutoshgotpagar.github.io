@@ -7,8 +7,11 @@
 // or the Claude API (api-backend.ts). This file holds what both share: prompts, tools,
 // the voice context and the conversation shown in the panel.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
+import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, formatNotes } from './brief';
 import { HttpError, type Posts } from './posts';
 
 export type CardStatus = 'open' | 'applied' | 'dismissed';
@@ -17,6 +20,8 @@ export interface Snapshot {
 	/** The backend's own marker (a session and message, or a history length). */
 	checkpoint?: unknown;
 	postHash: string;
+	briefHash?: string;
+	profileHash?: string;
 	reported: Record<string, CardStatus>;
 	carry?: string;
 	context?: number;
@@ -29,7 +34,9 @@ export type DisplayItem =
 	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus }
 	| { kind: 'note'; text: string }
 	/** The conversation before this point was summarized; Claude carries on from the summary. */
-	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
+	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' }
+	/** Claude noted something in the post's brief or his profile. */
+	| { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
 
 export type ChatEvent =
 	| { t: 'text'; text: string }
@@ -37,6 +44,7 @@ export type ChatEvent =
 	| { t: 'activity'; text: string }
 	| { t: 'compacting' }
 	| { t: 'compacted'; item: Extract<DisplayItem, { kind: 'compacted' }> }
+	| { t: 'brief'; item: Extract<DisplayItem, { kind: 'brief' }> }
 	| { t: 'done'; cost: number; total: number; context: number }
 	| { t: 'error'; message: string; setup?: boolean };
 
@@ -54,6 +62,11 @@ export interface BackendState {
 
 interface Thread {
 	backend: string;
+	/** When the first message was sent (ISO). */
+	created?: string;
+	/** The brief and profile as last sent, so unchanged ones aren't sent again. */
+	briefHash?: string;
+	profileHash?: string;
 	state: BackendState;
 	display: DisplayItem[];
 	/** Card statuses Claude has already been told about. */
@@ -92,20 +105,29 @@ export interface Status {
 	setup?: boolean;
 }
 
+/** What one agent's calls use: its model, effort and tools, and what it may look at. */
+export interface TurnOptions {
+	model: ModelName;
+	effort: Effort;
+	tools: ToolDef[];
+	read: boolean;
+	web: boolean;
+}
+
 export interface Backend {
 	name: string;
-	/** Extra chat rules for what this backend can do, such as reading the author's notes. */
-	chatRules?: string;
+	/** Extra chat rules for what this backend can do with these options, such as reading the author's notes. */
+	chatRules?(opts: TurnOptions): string;
 	status(): Promise<Status>;
-	inline(system: SystemParts, prompt: string, signal: AbortSignal): AsyncGenerator<string>;
+	inline(system: SystemParts, prompt: string, signal: AbortSignal, opts: TurnOptions): AsyncGenerator<string>;
 	/** Runs one chat turn, including any tool calls. */
-	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal): Promise<TurnResult>;
+	turn(state: BackendState, system: SystemParts, prompt: string, hooks: TurnHooks, signal: AbortSignal, opts: TurnOptions): Promise<TurnResult>;
 	/** A marker for where the conversation stands now, to rewind to later. */
 	checkpoint(state: BackendState): unknown;
 	/** Branches the conversation from a checkpoint. False when it can't (the caller replays a recap). */
 	rewind(state: BackendState, checkpoint: unknown): boolean;
 	/** Summarizes the conversation so far, so it continues from the summary with a smaller context. */
-	compact(state: BackendState, system: SystemParts, focus: string, context: number, signal: AbortSignal): Promise<Compaction>;
+	compact(state: BackendState, system: SystemParts, focus: string, context: number, signal: AbortSignal, opts: TurnOptions): Promise<Compaction>;
 }
 
 export interface TurnResult {
@@ -157,17 +179,39 @@ export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, 
 
 Output only the Markdown that goes into the post: no preamble, no explanation, and no code fence around it. Keep the selection's Markdown structure (lists, links, code) unless the instruction asks to change it. Don't repeat text that surrounds the selection.`;
 
-export const CHAT_RULES = `You are talking with him in a panel next to the editor. Each of his messages includes the current post, or says that it hasn't changed.
+const TOOL_LINES: Record<string, string> = {
+	suggest_edit:
+		'suggest_edit: a concrete change to a passage: a rewrite, a removal (empty replacement), or a change of structure, such as bullets into a numbered list, one paragraph into two, or a sentence moved out of a list into its own paragraph.',
+	comment: 'comment: a note on a passage when the fix is his to make, such as missing context, a claim to check or a question.',
+	insert_text: 'insert_text: new Markdown, such as an outline, a section or a paragraph, inserted after a paragraph or at the end of the post.',
+	set_field: "set_field: options for the post's title or description.",
+	update_brief: "update_brief: record something in the post's brief (see below). Saved at once; no card.",
+	update_profile: 'update_profile: record a lasting fact about him or his setup in his profile (see below). Saved at once; no card.',
+};
 
-Your tools put proposals in front of him as cards he can apply with one click. Prefer them to pasting rewritten text into the chat:
-- suggest_edit: a concrete change to a passage: a rewrite, a removal (empty replacement), or a change of structure, such as bullets into a numbered list, one paragraph into two, or a sentence moved out of a list into its own paragraph.
-- comment: a note on a passage when the fix is his to make, such as missing context, a claim to check or a question.
-- insert_text: new Markdown, such as an outline, a section or a paragraph, inserted after a paragraph or at the end of the post.
-- set_field: options for the post's title or description.
-
-Quote the post exactly, as plain text without Markdown syntax or list markers. A quote may span several paragraphs or list items (put each on its own line); to change structure, quote the whole blocks involved. Make each quote long enough to be unique. Never ask him to delete or move something by hand when a suggest_edit can do it. Nothing changes until he applies a card, and you'll be told which cards he applied or dismissed.
-
-Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.`;
+/** The panel's shared rules, with the tools this agent has, then its own job. */
+export function chatRules(a: Agent) {
+	const cards = a.tools.filter((t) => !t.startsWith('update_'));
+	const parts = [
+		`You are talking with him in a panel next to the editor, in the ${a.label} tab. Each of his messages includes the current post, or says that it hasn't changed.`,
+		`Your tools:\n${a.tools.map((t) => `- ${TOOL_LINES[t]}`).join('\n')}`,
+	];
+	if (cards.length) {
+		parts.push(
+			`Cards put proposals in front of him to apply with one click; prefer them to pasting rewritten text into the chat. Quote the post exactly, as plain text without Markdown syntax or list markers. A quote may span several paragraphs or list items (put each on its own line); to change structure, quote the whole blocks involved. Make each quote long enough to be unique. Never ask him to delete or move something by hand when a suggest_edit can do it. Nothing changes until he applies a card, and you'll be told which cards he applied, dismissed or undid.`,
+		);
+	}
+	parts.push(
+		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, Sources, and Rejected (suggestions he dismissed; don't make them again).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
+	);
+	if (a.profile) {
+		parts.push(
+			`The <profile> holds facts about him and his setup shared by all his posts.${a.tools.includes('update_profile') ? ' Record lasting facts there with update_profile (his machines, OS, tools, how he works). Never record private details such as email addresses, keys, account names or hostnames.' : ''}`,
+		);
+	}
+	parts.push('Keep chat replies short: a few sentences or a short list. When you need information from him, ask one question at a time.', a.rules);
+	return parts.join('\n\n');
+}
 
 /** What a compaction summary must keep, for a conversation about writing a post. */
 export const COMPACT_FOCUS = `Summarize for continuing to help write this blog post. Keep: what the post is about and who it is for; every fact, experience, opinion and detail he told you, in his words where possible; decisions about structure, tone and title; useful findings from files you read and pages you searched, with their paths or links; the state of the draft and which sections still need work; cards he applied or dismissed, and why if he said; and open questions. Drop the raw file contents, search results and old copies of the post.`;
@@ -179,6 +223,8 @@ const str = (description: string) => ({ type: 'string' as const, description });
 export interface ToolDef {
 	name: string;
 	description: string;
+	/** What the tool call returns to Claude. Cards: that the author was shown it. */
+	ack?: string;
 	input_schema: { type: 'object'; additionalProperties: false; required: string[]; properties: Record<string, any> };
 }
 
@@ -224,6 +270,36 @@ export const TOOLS: ToolDef[] = [
 		},
 	},
 	{
+		name: 'update_brief',
+		description: "Add or remove items in one section of the post's brief, the notes every assistant tab shares. Saved immediately.",
+		ack: 'Saved to the brief.',
+		input_schema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['section', 'add', 'remove'],
+			properties: {
+				section: { type: 'string', enum: [...CLAUDE_BRIEF_SECTIONS] },
+				add: { type: 'array', items: { type: 'string' }, description: 'New items, each one short line. Can be empty.' },
+				remove: { type: 'array', items: { type: 'string' }, description: 'Items to remove, quoted as they appear in the brief. Can be empty.' },
+			},
+		},
+	},
+	{
+		name: 'update_profile',
+		description: 'Add or remove lasting facts about the author or his setup, shared by all his posts. Saved immediately.',
+		ack: 'Saved to his profile.',
+		input_schema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['section', 'add', 'remove'],
+			properties: {
+				section: { type: 'string', enum: [...PROFILE_SECTIONS] },
+				add: { type: 'array', items: { type: 'string' }, description: 'New items, each one short line. Can be empty.' },
+				remove: { type: 'array', items: { type: 'string' }, description: 'Items to remove, quoted as they appear in the profile. Can be empty.' },
+			},
+		},
+	},
+	{
 		name: 'set_field',
 		description: "Offer options for the post's title or its one-line description. The author picks one with a click.",
 		input_schema: {
@@ -238,6 +314,10 @@ export const TOOLS: ToolDef[] = [
 	},
 ];
 
+/** The tools an agent may call. */
+export const toolsFor = (a: Agent) => TOOLS.filter((t) => a.tools.includes(t.name));
+export const ackFor = (name: string) => TOOLS.find((t) => t.name === name)?.ack ?? 'Shown to the author as a card.';
+
 /** Checks a tool input before it becomes a card; returns the problem, or null when it's fine. */
 export function validInput(name: string, input: any): string | null {
 	const isStr = (v: unknown) => typeof v === 'string';
@@ -251,6 +331,14 @@ export function validInput(name: string, input: any): string | null {
 			return isStr(input.quote) && input.quote && isStr(input.note) ? null : 'Needs quote and note strings.';
 		case 'insert_text':
 			return isStr(input.after) && isStr(input.markdown) && input.markdown ? null : 'Needs after and markdown strings.';
+		case 'update_brief':
+		case 'update_profile': {
+			const list = (v: unknown) => Array.isArray(v) && v.every(isStr);
+			const sections: readonly string[] = name === 'update_brief' ? CLAUDE_BRIEF_SECTIONS : PROFILE_SECTIONS;
+			return sections.includes(input.section) && list(input.add) && list(input.remove)
+				? null
+				: `Needs section (one of: ${sections.join(', ')}) and add and remove lists.`;
+		}
 		case 'set_field':
 			return ['title', 'description'].includes(input.field) &&
 				Array.isArray(input.options) &&
@@ -286,11 +374,25 @@ export interface PostSnapshot {
 	body: string;
 }
 
+export interface Archived {
+	id: string;
+	mode: string;
+	/** His first message, shortened. */
+	title: string;
+	created?: string;
+	archived: string;
+	messages: number;
+}
+
+/** Threads are kept per post and agent: `.writer/ai/<slug>/<mode>.json`, archived ones in `archive/`. */
+const key = (slug: string, mode: string) => `${slug}:${mode}`;
+
 export class Assistant {
 	private dir: string;
 	private busy = new Set<string>();
 	/** Replies in progress. They run whether or not a page is watching; only stop() ends one early. */
 	private runs = new Map<string, Run>();
+	readonly notes: NotesStore;
 
 	constructor(
 		private root: string,
@@ -300,23 +402,32 @@ export class Assistant {
 		private compactAt = 50_000,
 	) {
 		this.dir = path.join(root, '.writer', 'ai');
+		this.notes = new NotesStore(root);
 	}
 
 	status() {
 		return this.backend.status();
 	}
 
-	/** The base prompt, his voice guide and his latest published posts, plus the mode's rules. */
-	private async system(slug: string, rules: string): Promise<SystemParts> {
-		const voice = await readFile(path.join(this.root, 'docs', 'voice.md'), 'utf8').catch(() => '');
-		const published = (await this.posts.list())
-			.filter((p) => !p.draft && p.slug !== slug && p.ext === '.md')
-			.sort((a, b) => b.pubDate.localeCompare(a.pubDate))
-			.slice(0, 3);
+	private options(a: Agent): TurnOptions {
+		return { model: a.model, effort: a.effort, tools: toolsFor(a), read: a.read, web: a.web };
+	}
+
+	/** The base prompt, and as much of his voice guide and published posts as the agent uses, plus its rules. */
+	private async system(slug: string, rules: string, a?: Agent): Promise<SystemParts> {
+		const useVoice = a ? a.voice : true;
+		const useSamples = a ? a.samples : true;
+		const voice = useVoice ? await readFile(path.join(this.root, 'docs', 'voice.md'), 'utf8').catch(() => '') : '';
 		const samples: string[] = [];
-		for (const p of published) {
-			const { body } = await this.posts.read(p.slug);
-			samples.push(`<post title="${p.title.replace(/"/g, "'")}">\n${body.trim()}\n</post>`);
+		if (useSamples) {
+			const published = (await this.posts.list())
+				.filter((p) => !p.draft && p.slug !== slug && p.ext === '.md')
+				.sort((x, y) => y.pubDate.localeCompare(x.pubDate))
+				.slice(0, 3);
+			for (const p of published) {
+				const { body } = await this.posts.read(p.slug);
+				samples.push(`<post title="${p.title.replace(/"/g, "'")}">\n${body.trim()}\n</post>`);
+			}
 		}
 		const context = [
 			voice && `<voice_guide>\n${voice.trim()}\n</voice_guide>`,
@@ -325,7 +436,8 @@ export class Assistant {
 		]
 			.filter(Boolean)
 			.join('\n\n');
-		return { base: BASE, context: context || 'No voice guide or published posts yet.', rules };
+		const fallback = useVoice || useSamples ? 'No voice guide or published posts yet.' : 'This tab works from the brief and the post.';
+		return { base: BASE, context: context || fallback, rules };
 	}
 
 	// ----- inline -----
@@ -343,56 +455,167 @@ export class Assistant {
 		]
 			.filter(Boolean)
 			.join('\n\n');
-		yield* this.backend.inline(await this.system(slug, INLINE_RULES), prompt, signal);
+		const opts: TurnOptions = { ...INLINE, tools: [], read: false, web: false };
+		yield* this.backend.inline(await this.system(slug, INLINE_RULES), prompt, signal, opts);
 	}
 
-	// ----- chat -----
+	// ----- threads -----
 
-	private file(slug: string) {
-		return path.join(this.dir, `${slug}.json`);
+	private postDir(slug: string) {
+		return path.join(this.dir, slug);
 	}
 
-	async thread(slug: string): Promise<Thread> {
+	private file(slug: string, mode: string) {
+		return path.join(this.postDir(slug), `${mode}.json`);
+	}
+
+	/** Chats from before the tabs lived in .writer/ai/<slug>.json: they become the post's Chat tab. */
+	private async migrate(slug: string) {
+		const legacy = path.join(this.dir, `${slug}.json`);
+		if (!existsSync(legacy) || existsSync(this.file(slug, 'chat'))) return;
+		await mkdir(this.postDir(slug), { recursive: true });
+		await rename(legacy, this.file(slug, 'chat'));
+	}
+
+	async thread(slug: string, mode = 'chat'): Promise<Thread> {
+		await this.migrate(slug);
 		try {
-			return JSON.parse(await readFile(this.file(slug), 'utf8'));
+			return JSON.parse(await readFile(this.file(slug, mode), 'utf8'));
 		} catch {
 			return { backend: this.backend.name, state: {}, display: [], reported: {}, postHash: '', cost: 0 };
 		}
 	}
 
-	private async save(slug: string, thread: Thread) {
-		await mkdir(this.dir, { recursive: true });
-		await writeFile(this.file(slug), JSON.stringify(thread));
+	private async save(slug: string, mode: string, thread: Thread) {
+		await mkdir(this.postDir(slug), { recursive: true });
+		await writeFile(this.file(slug, mode), JSON.stringify(thread));
 	}
 
+	/** Which tabs have a conversation, and which are answering: for the tab bar. */
+	async overview(slug: string) {
+		await this.migrate(slug);
+		const files = await readdir(this.postDir(slug)).catch(() => [] as string[]);
+		const out: Record<string, { messages: number; busy: boolean }> = {};
+		for (const f of files) {
+			if (!f.endsWith('.json')) continue;
+			const mode = f.slice(0, -5);
+			const t = await this.thread(slug, mode);
+			out[mode] = { messages: t.display.filter((d) => d.kind === 'user').length, busy: this.busy.has(key(slug, mode)) };
+		}
+		for (const k of this.busy) {
+			const [s, mode] = k.split(':');
+			if (s === slug) out[mode] = { messages: out[mode]?.messages ?? 1, busy: true };
+		}
+		return out;
+	}
+
+	/** Deletes every conversation, archive and brief of a post (tests clean up with this). */
 	async clear(slug: string) {
-		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
-		await rm(this.file(slug), { force: true });
+		if ([...this.busy].some((k) => k.startsWith(`${slug}:`))) throw new HttpError(409, 'Claude is still answering.');
+		await rm(this.postDir(slug), { recursive: true, force: true });
+		await rm(path.join(this.dir, `${slug}.json`), { force: true });
+		await this.notes.removeBrief(slug);
 	}
 
-	async setCard(slug: string, id: string, status: CardStatus) {
-		const thread = await this.thread(slug);
+	async setCard(slug: string, mode: string, id: string, status: CardStatus) {
+		const thread = await this.thread(slug, mode);
 		const card = thread.display.find((d) => d.kind === 'card' && d.id === id);
 		if (!card || card.kind !== 'card') throw new HttpError(404, 'No such card.');
+		const was = card.status;
 		card.status = status;
-		await this.save(slug, thread);
+		await this.save(slug, mode, thread);
+		// What he dismissed goes in the brief, so no tab suggests it again.
+		if (status === 'dismissed' && was !== 'dismissed') {
+			const x = card.input;
+			const what = x.quote ?? x.after ?? x.field ?? '';
+			const proposal = x.replacement ?? x.note ?? x.markdown ?? (Array.isArray(x.options) ? x.options.join(' / ') : '');
+			const item = `${card.tool}${what ? ` on "${short(String(what), 70)}"` : ''}${proposal ? `: ${short(String(proposal), 90) || '(remove)'}` : String(x.replacement) === '' ? ': (remove)' : ''}`;
+			await this.notes.change('brief', slug, 'Rejected', [item], []);
+		}
 	}
+
+	// ----- archive -----
+
+	private archiveDir(slug: string) {
+		return path.join(this.postDir(slug), 'archive');
+	}
+
+	/** Starts the tab over: the current conversation is archived, not deleted. The brief stays. */
+	async newChat(slug: string, mode: string) {
+		if (this.busy.has(key(slug, mode))) throw new HttpError(409, 'Claude is still answering.');
+		const thread = await this.thread(slug, mode);
+		if (!thread.display.length) return { archived: null };
+		await mkdir(this.archiveDir(slug), { recursive: true });
+		const id = `${mode}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+		await writeFile(path.join(this.archiveDir(slug), `${id}.json`), JSON.stringify({ ...thread, archived: new Date().toISOString() }));
+		await rm(this.file(slug, mode), { force: true });
+		return { archived: id };
+	}
+
+	async archives(slug: string): Promise<Archived[]> {
+		const files = await readdir(this.archiveDir(slug)).catch(() => [] as string[]);
+		const out: Archived[] = [];
+		for (const f of files.filter((f) => f.endsWith('.json'))) {
+			const t = JSON.parse(await readFile(path.join(this.archiveDir(slug), f), 'utf8')) as Thread & { archived: string };
+			const first = t.display.find((d) => d.kind === 'user') as Extract<DisplayItem, { kind: 'user' }> | undefined;
+			out.push({
+				id: f.slice(0, -5),
+				mode: f.slice(0, f.indexOf('-')),
+				title: short(first?.text ?? '(no messages)', 80),
+				created: t.created,
+				archived: t.archived,
+				messages: t.display.filter((d) => d.kind === 'user').length,
+			});
+		}
+		return out.sort((a, b) => b.archived.localeCompare(a.archived));
+	}
+
+	private archiveFile(slug: string, id: string) {
+		if (!/^[a-z]+-[0-9TZ-]+$/.test(id)) throw new HttpError(400, 'Bad archive id.');
+		return path.join(this.archiveDir(slug), `${id}.json`);
+	}
+
+	async archived(slug: string, id: string): Promise<Thread> {
+		try {
+			return JSON.parse(await readFile(this.archiveFile(slug, id), 'utf8'));
+		} catch {
+			throw new HttpError(404, 'No such archived conversation.');
+		}
+	}
+
+	/** Makes an archived conversation current again; the current one (if any) is archived in its place. */
+	async reopen(slug: string, id: string) {
+		const t = await this.archived(slug, id);
+		const mode = id.slice(0, id.indexOf('-'));
+		await this.newChat(slug, mode);
+		const { archived: _drop, ...thread } = t as Thread & { archived?: string };
+		await this.save(slug, mode, thread);
+		await rm(this.archiveFile(slug, id), { force: true });
+		return { mode };
+	}
+
+	async deleteArchived(slug: string, id: string) {
+		await rm(this.archiveFile(slug, id), { force: true });
+	}
+
+	// ----- chat -----
 
 	/**
 	 * Starts a reply that keeps running if the page goes away (another post, a reload). Pages
 	 * follow it with subscribe(); stop() ends it. `rewindTo` first rewinds the conversation to
 	 * just before that message (edit or retry).
 	 */
-	start(slug: string, input: ChatInput): Run {
-		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
+	start(slug: string, mode: string, input: ChatInput): Run {
+		const k = key(slug, mode);
+		if (this.busy.has(k)) throw new HttpError(409, 'Claude is still answering.');
 		const run: Run = { events: [], listeners: new Set(), controller: new AbortController() };
-		this.runs.set(slug, run);
+		this.runs.set(k, run);
 		const emit = (e: ChatEvent) => {
 			run.events.push(e);
 			for (const listener of run.listeners) listener(e);
-			if (e.t === 'done') this.runs.delete(slug);
+			if (e.t === 'done') this.runs.delete(k);
 		};
-		this.chat(slug, input, emit, run.controller.signal).catch((err) => {
+		this.chat(slug, agentFor(mode), input, emit, run.controller.signal).catch((err) => {
 			emit({ t: 'error', message: describe(err).message });
 			emit({ t: 'done', cost: 0, total: 0, context: 0 });
 		});
@@ -400,58 +623,71 @@ export class Assistant {
 	}
 
 	/** Follows a reply in progress: everything so far, then what comes next. Null when none is running. */
-	subscribe(slug: string, listener: (e: ChatEvent) => void): (() => void) | null {
-		const run = this.runs.get(slug);
+	subscribe(slug: string, mode: string, listener: (e: ChatEvent) => void): (() => void) | null {
+		const run = this.runs.get(key(slug, mode));
 		if (!run) return null;
 		for (const e of run.events) listener(e);
 		run.listeners.add(listener);
 		return () => run.listeners.delete(listener);
 	}
 
-	stop(slug: string) {
-		this.runs.get(slug)?.controller.abort();
+	stop(slug: string, mode: string) {
+		this.runs.get(key(slug, mode))?.controller.abort();
 	}
 
-	isBusy(slug: string) {
-		return this.busy.has(slug);
+	isBusy(slug: string, mode: string) {
+		return this.busy.has(key(slug, mode));
 	}
 
 	/** One chat turn: streams Claude's reply and cards to `emit`. */
-	private async chat(slug: string, input: ChatInput, emit: (e: ChatEvent) => void, signal: AbortSignal) {
-		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
-		this.busy.add(slug);
+	private async chat(slug: string, a: Agent, input: ChatInput, emit: (e: ChatEvent) => void, signal: AbortSignal) {
+		const mode = a.id;
+		const k = key(slug, mode);
+		if (this.busy.has(k)) throw new HttpError(409, 'Claude is still answering.');
+		this.busy.add(k);
 		let cost = 0;
-		const thread = await this.thread(slug).catch((err) => {
-			this.busy.delete(slug);
+		const thread = await this.thread(slug, mode).catch((err) => {
+			this.busy.delete(k);
 			throw err;
 		});
+		const opts = this.options(a);
 		try {
 			if (thread.backend !== this.backend.name) {
 				// Switched between the API and Claude Code: start a fresh conversation underneath.
 				thread.backend = this.backend.name;
 				thread.state = {};
 				thread.postHash = '';
+				thread.briefHash = undefined;
+				thread.profileHash = undefined;
 				thread.recapNext = thread.display.length > 0;
 			}
-			if (input.rewindTo !== undefined) this.rewind(thread, input.rewindTo);
+			if (input.rewindTo !== undefined) await this.rewind(slug, thread, input.rewindTo);
+			thread.created ??= new Date().toISOString();
 
 			// Where things stand before this message, so it can be edited or retried later.
 			const before: Snapshot = {
 				checkpoint: thread.recapNext ? undefined : this.backend.checkpoint(thread.state),
 				postHash: thread.postHash,
+				briefHash: thread.briefHash,
+				profileHash: thread.profileHash,
 				reported: { ...thread.reported },
 				carry: thread.carry,
 				context: thread.context,
 			};
 			let ok = false;
+			const pending: Promise<unknown>[] = [];
 			try {
 				const recap = thread.recapNext ? `${this.recap(thread.display)}\n\n` : '';
 				if (thread.recapNext) {
 					thread.state = {};
 					thread.postHash = '';
+					thread.briefHash = undefined;
+					thread.profileHash = undefined;
 					before.postHash = '';
+					before.briefHash = undefined;
+					before.profileHash = undefined;
 				}
-				const prompt = recap + this.userTurn(thread, input);
+				const prompt = recap + (await this.userTurn(slug, a, thread, input));
 				thread.recapNext = false;
 				thread.display.push({
 					kind: 'user',
@@ -460,7 +696,7 @@ export class Assistant {
 					...(input.selection?.trim() ? { selection: input.selection } : {}),
 					before,
 				});
-				await this.save(slug, thread);
+				await this.save(slug, mode, thread);
 
 				let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
 				const hooks: TurnHooks = {
@@ -472,6 +708,22 @@ export class Assistant {
 					card: (id, tool, toolInput) => {
 						text = null; // text after a card starts a new paragraph in the panel
 						if (validInput(tool, toolInput)) return; // Claude was told the input was invalid
+						if (!a.tools.includes(tool)) return; // not this tab's tool
+						if (tool === 'update_brief' || tool === 'update_profile') {
+							const x = toolInput as { section: string; add: string[]; remove: string[] };
+							const target = tool === 'update_brief' ? 'brief' : 'profile';
+							// Keep the item's place in the conversation; fill it in once saved.
+							const item: Extract<DisplayItem, { kind: 'brief' }> = { kind: 'brief', target, section: x.section, added: [], removed: [] };
+							thread.display.push(item);
+							pending.push(
+								this.notes.change(target, slug, x.section, x.add, x.remove).then(({ added, removed }) => {
+									item.added = added;
+									item.removed = removed;
+									emit({ t: 'brief', item });
+								}),
+							);
+							return;
+						}
 						const card = { kind: 'card' as const, id, tool, input: toolInput as Record<string, any>, status: 'open' as const };
 						thread.display.push(card);
 						emit({ t: 'card', card });
@@ -482,24 +734,28 @@ export class Assistant {
 						emit({ t: 'activity', text: line });
 					},
 				};
-				const system = await this.chatSystem(slug);
+				const system = await this.chatSystem(slug, a, opts);
 				let result: TurnResult;
 				try {
-					result = await this.backend.turn(thread.state, system, prompt, hooks, signal);
+					result = await this.backend.turn(thread.state, system, prompt, hooks, signal, opts);
 				} catch (err) {
 					if (!(err instanceof SessionLost)) throw err;
 					// Start a new session that carries the conversation so far, so nothing is lost.
 					thread.postHash = '';
+					thread.briefHash = undefined;
+					thread.profileHash = undefined;
 					thread.carry = undefined;
-					const fresh = `${this.recap(thread.display.slice(0, -1))}\n\n${this.userTurn(thread, input)}`;
-					result = await this.backend.turn(thread.state, system, fresh, hooks, signal);
+					const fresh = `${this.recap(thread.display.slice(0, -1))}\n\n${await this.userTurn(slug, a, thread, input)}`;
+					result = await this.backend.turn(thread.state, system, fresh, hooks, signal, opts);
 				}
 				cost += result.cost;
 				thread.context = result.context;
 				ok = true;
 			} catch (err) {
-				// Claude may not have seen this turn, so send the post and card feedback again next time.
+				// Claude may not have seen this turn, so send the post, brief and card feedback again next time.
 				thread.postHash = '';
+				thread.briefHash = undefined;
+				thread.profileHash = undefined;
 				thread.reported = before.reported;
 				thread.carry = before.carry;
 				const message = signal.aborted ? 'Stopped.' : describe(err).message;
@@ -507,43 +763,52 @@ export class Assistant {
 				if (signal.aborted) emit({ t: 'activity', text: message });
 				else emit({ t: 'error', message, setup: describe(err).setup });
 			} finally {
+				await Promise.allSettled(pending);
+				// Notes that changed nothing (already there) aren't worth a line.
+				thread.display = thread.display.filter((d) => d.kind !== 'brief' || d.added.length || d.removed.length);
 				thread.cost += cost;
-				await this.save(slug, thread);
+				await this.save(slug, mode, thread);
 			}
 			// Compact now, while the conversation is still in the prompt cache, rather than when he next writes.
 			if (ok && !signal.aborted && (thread.context ?? 0) >= this.compactAt) {
 				try {
-					cost += await this.compactThread(slug, thread, 'auto', emit, signal);
+					cost += await this.compactThread(slug, a, thread, 'auto', emit, signal);
 				} catch (err) {
 					// The conversation still works uncompacted; say so and carry on.
 					const note = { kind: 'note' as const, text: `Couldn't compact the conversation: ${describe(err).message}` };
 					thread.display.push(note);
 					emit({ t: 'activity', text: note.text });
 				}
-				await this.save(slug, thread);
+				await this.save(slug, mode, thread);
 			}
 		} finally {
-			this.busy.delete(slug);
+			this.busy.delete(k);
 		}
 		emit({ t: 'done', cost, total: thread.cost, context: thread.context ?? 0 });
 	}
 
 	/**
 	 * Rewinds the conversation to just before his message at `index`: the message and everything
-	 * after it go, and the backend branches from the snapshot taken before it. Without a usable
-	 * snapshot (older chats, or the first message after a compaction), the next turn starts a
-	 * fresh session from a recap instead.
+	 * after it go (brief notes made since are taken back out), and the backend branches from the
+	 * snapshot taken before it. Without a usable snapshot (older chats, or the first message after
+	 * a compaction), the next turn starts a fresh session from a recap instead.
 	 */
-	private rewind(thread: Thread, index: number) {
+	private async rewind(slug: string, thread: Thread, index: number) {
 		const item = thread.display[index];
 		if (!item || item.kind !== 'user') throw new HttpError(400, 'That message is not one of yours.');
 		if (index < thread.display.findLastIndex((d) => d.kind === 'compacted')) {
 			throw new HttpError(400, "Messages from before the conversation was compacted can't be edited.");
 		}
+		const dropped = thread.display.slice(index);
+		for (const d of dropped.reverse()) {
+			if (d.kind === 'brief') await this.notes.change(d.target, slug, d.section, d.removed, d.added);
+		}
 		thread.display = thread.display.slice(0, index);
 		const b = item.before;
 		if (b?.checkpoint !== undefined && this.backend.rewind(thread.state, b.checkpoint)) {
 			thread.postHash = b.postHash;
+			thread.briefHash = b.briefHash;
+			thread.profileHash = b.profileHash;
 			thread.reported = b.reported;
 			thread.carry = b.carry;
 			thread.context = b.context;
@@ -553,29 +818,35 @@ export class Assistant {
 			thread.context = undefined;
 			thread.recapNext = true;
 		}
+		// The brief may differ from what the branch saw: send it again.
+		thread.briefHash = undefined;
+		thread.profileHash = undefined;
 	}
 
 	/** Compacts a conversation on request (the panel's Compact button). */
-	async compact(slug: string, signal: AbortSignal) {
-		if (this.busy.has(slug)) throw new HttpError(409, 'Claude is still answering.');
-		this.busy.add(slug);
+	async compact(slug: string, mode: string, signal: AbortSignal) {
+		const k = key(slug, mode);
+		if (this.busy.has(k)) throw new HttpError(409, 'Claude is still answering.');
+		this.busy.add(k);
 		try {
-			const thread = await this.thread(slug);
+			const a = agentFor(mode);
+			const thread = await this.thread(slug, mode);
 			if (!thread.display.some((d) => d.kind === 'user')) throw new HttpError(400, 'There is no conversation to compact yet.');
 			if (thread.backend !== this.backend.name || (!thread.state.sessionId && !thread.state.messages?.length)) {
 				throw new HttpError(400, 'This conversation has no live session to compact. It will start a fresh one on your next message.');
 			}
 			let item: Extract<DisplayItem, { kind: 'compacted' }> | undefined;
-			await this.compactThread(slug, thread, 'manual', (e) => e.t === 'compacted' && (item = e.item), signal);
-			await this.save(slug, thread);
+			await this.compactThread(slug, a, thread, 'manual', (e) => e.t === 'compacted' && (item = e.item), signal);
+			await this.save(slug, mode, thread);
 			return { item, context: thread.context ?? 0, total: thread.cost };
 		} finally {
-			this.busy.delete(slug);
+			this.busy.delete(k);
 		}
 	}
 
 	private async compactThread(
 		slug: string,
+		a: Agent,
 		thread: Thread,
 		trigger: 'auto' | 'manual',
 		emit: (e: ChatEvent) => void,
@@ -583,19 +854,22 @@ export class Assistant {
 	): Promise<number> {
 		emit({ t: 'compacting' });
 		const before = thread.context ?? 0;
-		const result = await this.backend.compact(thread.state, await this.chatSystem(slug), COMPACT_FOCUS, before, signal);
+		const opts = this.options(a);
+		const result = await this.backend.compact(thread.state, await this.chatSystem(slug, a, opts), COMPACT_FOCUS, before, signal, opts);
 		const item = { kind: 'compacted' as const, summary: result.summary, before, after: result.after, trigger };
 		thread.display.push(item);
 		thread.context = result.after;
 		thread.cost += result.cost;
 		thread.carry = result.carry ? result.summary : undefined;
 		thread.postHash = ''; // the summary describes the post; send the real thing with the next message
+		thread.briefHash = undefined;
+		thread.profileHash = undefined;
 		emit({ t: 'compacted', item });
 		return result.cost;
 	}
 
-	private chatSystem(slug: string) {
-		return this.system(slug, [CHAT_RULES, this.backend.chatRules].filter(Boolean).join('\n\n'));
+	private chatSystem(slug: string, a: Agent, opts: TurnOptions) {
+		return this.system(slug, [chatRules(a), this.backend.chatRules?.(opts)].filter(Boolean).join('\n\n'), a);
 	}
 
 	/** A conversation as text, for a new session that replaces a lost or rewound one. */
@@ -619,8 +893,8 @@ export class Assistant {
 		return `<earlier_conversation>\nYour earlier conversation with him about this post, replayed here because the session that held it is gone. Carry on from it.\n\n${recent}\n</earlier_conversation>`;
 	}
 
-	/** The message Claude sees: card feedback, the post (if it changed), the selection and the message. */
-	private userTurn(thread: Thread, input: { message: string; post: PostSnapshot; selection?: string }) {
+	/** The message Claude sees: card feedback, the brief, profile and post (when changed), the selection and the message. */
+	private async userTurn(slug: string, a: Agent, thread: Thread, input: { message: string; post: PostSnapshot; selection?: string }) {
 		const parts: string[] = [];
 		if (thread.carry) {
 			parts.push(
@@ -639,19 +913,44 @@ export class Assistant {
 		}
 		if (changes.length) parts.push(`<card_feedback>\nSince your last reply, the author:\n${changes.join('\n')}\n</card_feedback>`);
 
-		const { title, description, body } = input.post;
-		const hash = createHash('sha256').update(JSON.stringify([title, description, body])).digest('hex');
+		const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+		const brief = formatNotes('Brief', await this.notes.brief(slug), true).replace(/^# Brief\n/, '').trim();
+		const briefHash = hash(brief);
 		parts.push(
-			hash === thread.postHash
-				? '<post>(unchanged since my last message)</post>'
-				: `<post>\n<title>${title}</title>\n<description>${description}</description>\n<body>\n${body}\n</body>\n</post>`,
+			briefHash === thread.briefHash
+				? '<brief>(unchanged since my last message)</brief>'
+				: `<brief>\n${brief || '(empty so far)'}\n</brief>`,
 		);
-		thread.postHash = hash;
+		thread.briefHash = briefHash;
+		if (a.profile) {
+			const profile = formatNotes('Profile', await this.notes.profile(), true).replace(/^# Profile\n/, '').trim();
+			const profileHash = hash(profile);
+			parts.push(
+				profileHash === thread.profileHash
+					? '<profile>(unchanged since my last message)</profile>'
+					: `<profile>\n${profile || '(empty so far)'}\n</profile>`,
+			);
+			thread.profileHash = profileHash;
+		}
+
+		const { title, description, body } = input.post;
+		const postHash = hash([title, description, a.post ? body : '']);
+		parts.push(
+			postHash === thread.postHash
+				? '<post>(unchanged since my last message)</post>'
+				: `<post>\n<title>${title}</title>\n<description>${description}</description>\n${a.post ? `<body>\n${body}\n</body>\n` : ''}</post>`,
+		);
+		thread.postHash = postHash;
 
 		if (input.selection?.trim()) parts.push(`<selected_in_editor>\n${input.selection.trim()}\n</selected_in_editor>`);
 		parts.push(input.message);
 		return parts.join('\n\n');
 	}
+}
+
+function short(s: string, n: number) {
+	const t = s.replace(/\s+/g, ' ').trim();
+	return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 }
 
 export function describe(err: unknown): { message: string; setup?: boolean } {

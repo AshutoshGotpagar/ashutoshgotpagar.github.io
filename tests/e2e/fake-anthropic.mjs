@@ -86,6 +86,19 @@ createServer(async (req, res) => {
 			tool('comment', { quote: 'The build takes 2 seconds.', note: 'Compared to what? Say what the old build took.' }),
 		], 'tool_use');
 	}
+	// The Interview tab: notes in the brief and the profile, then a question.
+	if (lastText.includes('Interview me')) {
+		return stream(res, [
+			text('Got it.'),
+			tool('update_brief', { section: 'Facts', add: ['He moved the site in one weekend.'], remove: [] }),
+			tool('update_profile', { section: 'Setup', add: ['E2E: writes on a test laptop'], remove: [] }),
+		], 'tool_use', input);
+	}
+	// Every tab reads the brief: say what it holds about the weekend.
+	if (lastText.includes('BRIEF CHECK')) {
+		const brief = lastText.match(/<brief>([\s\S]*?)<\/brief>/)?.[1] ?? '';
+		return stream(res, [text(brief.includes('one weekend') ? 'Brief says: one weekend.' : 'Brief is silent.')], 'end_turn', input);
+	}
 	// Structural cards: bullets into a numbered list plus a paragraph, a removal, and an inline edit.
 	if (lastText.includes('STRUCTURE')) {
 		return stream(res, [

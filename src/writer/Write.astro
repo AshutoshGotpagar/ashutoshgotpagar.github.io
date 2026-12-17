@@ -88,10 +88,12 @@ import { Font } from 'astro:assets';
 				<span class="pane-title preview-only">Preview</span>
 				<span class="hint preview-only">The real post page, refreshed on every save</span>
 				<span class="pane-title claude-only"><span class="spark" aria-hidden="true">✦</span> Claude</span>
+				<span id="claude-model" class="hint claude-only model-chip"></span>
 				<span id="claude-cost" class="hint claude-only"></span>
 				<span class="spacer"></span>
 				<button id="claude-compact" class="claude-only small quiet" title="Summarize the conversation so far, so each new message re-reads less" hidden>Compact</button>
-				<button id="claude-new" class="claude-only small quiet" title="Delete this conversation and start again">New chat</button>
+				<button id="claude-new" class="claude-only small quiet" title="Start this tab over. The current conversation goes to Past chats; the brief keeps what mattered.">New chat</button>
+				<button id="claude-history" class="claude-only small quiet" title="Conversations you started over, for this post">Past chats</button>
 				<button id="pane-close" class="icon" title="Hide the panel">
 					<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
 				</button>
@@ -99,6 +101,10 @@ import { Font } from 'astro:assets';
 			<iframe id="preview" title="Post preview"></iframe>
 
 			<div id="claude" class="claude">
+				<div class="tabs-row">
+					<div id="claude-tabs" class="tabs" role="tablist" aria-label="What Claude helps with"></div>
+					<button id="claude-brief" class="small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
+				</div>
 				<div id="claude-setup" class="setup" hidden>
 					<strong>Claude isn't connected yet.</strong>
 					<div id="claude-setup-msg"></div>
@@ -107,18 +113,36 @@ import { Font } from 'astro:assets';
 
 				<div id="claude-log" class="log" aria-live="polite"></div>
 				<button id="claude-jump" class="jump small" hidden>↓ New</button>
-				<div id="claude-intro" class="intro">
-					<p><strong>Claude is your editor, not your ghostwriter.</strong> It reads the whole post and suggests changes as cards. Nothing changes until you apply one.</p>
-					<ul>
-						<li><strong>Select text</strong> in the post and press <kbd>Ctrl</kbd> <kbd>J</kbd> to rewrite it in place.</li>
-						<li><strong>Ask here</strong> about the whole post, or start with one of these:</li>
-					</ul>
+				<div id="claude-intro" class="intro"></div>
+
+				<div id="claude-notes" class="overlay" hidden>
+					<div class="overlay-head">
+						<div class="segmented">
+							<button type="button" data-which="brief" aria-pressed="true">This post's brief</button>
+							<button type="button" data-which="profile" aria-pressed="false">About you</button>
+						</div>
+						<span class="spacer"></span>
+						<button id="claude-notes-save" type="button" class="small primary">Save</button>
+						<button id="claude-notes-close" type="button" class="small quiet">Close</button>
+					</div>
+					<p id="claude-notes-hint" class="overlay-hint"></p>
+					<textarea id="claude-notes-text" spellcheck="true" aria-label="Notes"></textarea>
+				</div>
+
+				<div id="claude-archive" class="overlay" hidden>
+					<div class="overlay-head">
+						<strong>Past chats</strong>
+						<span class="spacer"></span>
+						<button id="claude-archive-close" type="button" class="small quiet">Close</button>
+					</div>
+					<div id="claude-archive-body" class="archive-body"></div>
 				</div>
 
 				<div class="composer">
 					<div id="claude-actions" class="actions">
 						<button data-action="interview">Interview me</button>
 						<button data-action="outline">Outline</button>
+						<button data-action="draft">Draft section</button>
 						<button data-action="review">Review draft</button>
 						<button data-action="title">Title &amp; description</button>
 						<button data-action="publish">Ready to publish?</button>
@@ -867,6 +891,184 @@ import { Font } from 'astro:assets';
 			}
 			.claude .intro strong {
 				color: var(--text);
+			}
+			.claude .intro .tip {
+				font-size: 0.92em;
+			}
+			.claude .intro .starters {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.45em;
+				margin: 0.9em 0;
+			}
+			.tabs-row {
+				display: flex;
+				align-items: center;
+				gap: 0.4em;
+				border-bottom: 1px solid var(--line);
+				padding: 0 0.6em 0 0.7em;
+				flex-shrink: 0;
+			}
+			.tabs {
+				display: flex;
+				flex: 1;
+				min-width: 0;
+				overflow-x: auto;
+				scrollbar-width: none;
+			}
+			.tabs button {
+				position: relative;
+				border: none;
+				border-radius: 0;
+				background: none;
+				color: var(--muted);
+				font-size: 0.86em;
+				font-weight: 600;
+				padding: 0.7em 0.65em 0.6em;
+				border-bottom: 2px solid transparent;
+				white-space: nowrap;
+			}
+			.tabs button:hover {
+				color: var(--text);
+				background: none;
+			}
+			.tabs button[aria-selected='true'] {
+				color: var(--text-strong);
+				border-bottom-color: var(--claude);
+			}
+			/* A conversation exists in this tab; pulsing while it is still answering. */
+			.tabs button.has::after {
+				content: '';
+				position: absolute;
+				top: 0.55em;
+				right: 0.2em;
+				width: 5px;
+				height: 5px;
+				border-radius: 50%;
+				background: var(--line-strong);
+			}
+			.tabs button.answering::after {
+				background: var(--claude);
+				animation: pulse 1s infinite alternate;
+			}
+			.brief-btn {
+				flex-shrink: 0;
+			}
+			.model-chip {
+				text-transform: capitalize;
+			}
+			.brief-note {
+				align-self: flex-start;
+				display: flex;
+				flex-direction: column;
+				align-items: flex-start;
+				justify-content: flex-start;
+				gap: 0.1em;
+				text-align: left;
+				border: 1px dashed var(--line-strong);
+				background: none;
+				border-radius: 8px;
+				padding: 0.35em 0.65em;
+				font-size: 0.85em;
+				color: var(--muted);
+				max-width: 100%;
+			}
+			.brief-note:hover:not(:disabled) {
+				border-color: var(--claude);
+				background: var(--surface-2);
+			}
+			.brief-note .brief-head {
+				font-weight: 600;
+			}
+			.brief-note .added {
+				color: var(--text);
+			}
+			.brief-note .removed {
+				text-decoration: line-through;
+			}
+			.overlay {
+				position: absolute;
+				inset: 0;
+				z-index: 5;
+				display: flex;
+				flex-direction: column;
+				background: var(--bg, var(--surface));
+			}
+			.overlay[hidden] {
+				display: none;
+			}
+			.overlay-head {
+				display: flex;
+				align-items: center;
+				gap: 0.5em;
+				padding: 0.6em 0.8em;
+				border-bottom: 1px solid var(--line);
+			}
+			.overlay-hint {
+				margin: 0;
+				padding: 0.6em 1em 0;
+				color: var(--muted);
+				font-size: 0.88em;
+				line-height: 1.45;
+			}
+			#claude-notes-text {
+				flex: 1;
+				margin: 0.6em 1em 1em;
+				resize: none;
+				font: 0.9em/1.55 var(--mono, ui-monospace, monospace);
+				padding: 0.7em 0.8em;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--surface);
+				color: var(--text);
+			}
+			.archive-body {
+				flex: 1;
+				overflow-y: auto;
+				padding: 0.6em 1em 1em;
+				display: flex;
+				flex-direction: column;
+				gap: 0.5em;
+			}
+			.archive-row {
+				display: flex;
+				align-items: center;
+				gap: 0.7em;
+				padding: 0.55em 0.7em;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+			}
+			.archive-what {
+				flex: 1;
+				min-width: 0;
+				display: flex;
+				flex-direction: column;
+				gap: 0.15em;
+			}
+			.archive-what strong {
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.archive-what .hint {
+				color: var(--muted);
+				font-size: 0.85em;
+			}
+			.archive-actions {
+				display: flex;
+				gap: 0.3em;
+				flex-shrink: 0;
+			}
+			.archive-view-head {
+				display: flex;
+				align-items: center;
+				gap: 0.6em;
+			}
+			.archive-log {
+				display: flex;
+				flex-direction: column;
+				gap: 0.7em;
+				padding-top: 0.4em;
 			}
 			.claude .intro ul {
 				padding-left: 1.2em;
