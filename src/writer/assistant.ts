@@ -28,7 +28,7 @@ export interface Host {
 }
 
 type CardStatus = 'open' | 'applied' | 'dismissed';
-type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean };
+type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean; later?: boolean };
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
 type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
 type BriefNote = { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
@@ -180,6 +180,7 @@ export function createAssistant(host: Host) {
 	let knownPosts: string[] | undefined;
 	let issues: Issue[] = [];
 	const CHECK_TABS = ['review', 'publish'];
+	let todoCheckOpen = true;
 
 	async function runCheck() {
 		if (!CHECK_TABS.includes(mode) || !host.slug()) {
@@ -228,7 +229,35 @@ export function createAssistant(host: Host) {
 		}
 		details.append(list);
 		checkEl.replaceChildren(details);
+		if (mode === 'publish' && todo.length) checkEl.append(todoCheck());
 		checkEl.hidden = false;
+	}
+
+	/** In Publish check: what To do still holds, each with a Done button. */
+	function todoCheck() {
+		const details = document.createElement('details');
+		details.className = 'todo';
+		details.open = todoCheckOpen;
+		details.addEventListener('toggle', () => (todoCheckOpen = details.open));
+		const summary = document.createElement('summary');
+		summary.textContent = `To do: ${todo.length} item${todo.length === 1 ? '' : 's'} left`;
+		summary.title = 'Work for this post you saved for later. Do or drop each before publishing.';
+		const list = document.createElement('ul');
+		for (const t of todo) {
+			const li = document.createElement('li');
+			const what = document.createElement('span');
+			what.textContent = t;
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.className = 'small quiet';
+			b.textContent = 'Done';
+			b.title = 'Tick it off';
+			b.addEventListener('click', () => changeTodo([], [t]));
+			li.append(what, b);
+			list.append(li);
+		}
+		details.append(summary, list);
+		return details;
 	}
 
 	function showText(text: string) {
@@ -517,6 +546,7 @@ export function createAssistant(host: Host) {
 			renderAll();
 			refreshTabs();
 			runCheck();
+			refreshTodo();
 			if (body.busy) attach(k);
 		} catch (err) {
 			host.toast((err as Error).message, true);
@@ -796,17 +826,32 @@ export function createAssistant(host: Host) {
 			if (card.status !== 'open') {
 				const s = document.createElement('span');
 				s.className = 'card-status';
-				s.textContent = card.status === 'applied' ? (card.tool === 'comment' ? 'Done' : 'Applied') : card.rejected ? 'Dismissed · not again' : 'Dismissed';
+				s.textContent =
+					card.status === 'applied'
+						? card.tool === 'comment'
+							? 'Done'
+							: 'Applied'
+						: card.rejected
+							? 'Dismissed · not again'
+							: card.later
+								? 'Dismissed · in To do'
+								: 'Dismissed';
 				h.append(s);
-				// Dismissing only hides a card. Keeping a tab from suggesting it again is a separate choice.
-				if (card.status === 'dismissed' && !card.rejected) {
-					const never = document.createElement('button');
-					never.type = 'button';
-					never.className = 'card-never';
-					never.textContent = "Don't suggest again";
-					never.title = 'Adds this to Rejected in the brief, so no tab suggests it again. You can remove it there.';
-					never.addEventListener('click', () => setStatus(card, 'dismissed', true));
-					h.append(never);
+				// Dismissing only hides a card. Keeping it for later, or never seeing it again, are separate choices.
+				if (card.status === 'dismissed' && !card.rejected && !card.later) {
+					const link = (label: string, title: string, fn: () => void) => {
+						const b = document.createElement('button');
+						b.type = 'button';
+						b.className = 'card-never';
+						b.textContent = label;
+						b.title = title;
+						b.addEventListener('click', fn);
+						h.append(b);
+					};
+					link('Save for later', "Adds this to To do, so you don't lose it. Every tab sees it.", () => setStatus(card, 'dismissed', { later: true }));
+					link("Don't suggest again", 'Adds this to Rejected in the brief, so no tab suggests it again. You can remove it there.', () =>
+						setStatus(card, 'dismissed', { reject: true }),
+					);
 				}
 			}
 			return h;
@@ -898,15 +943,21 @@ export function createAssistant(host: Host) {
 		log.querySelector(`.card[data-id="${CSS.escape(card.id)}"]`)?.replaceWith(renderCard(card));
 	}
 
-	async function setStatus(card: Card, status: CardStatus, reject = false) {
+	async function setStatus(card: Card, status: CardStatus, how: { reject?: boolean; later?: boolean } = {}) {
 		card.status = status;
-		if (reject) card.rejected = true;
+		if (how.reject) card.rejected = true;
+		else if (how.later) card.later = true;
 		rerenderCard(card);
 		const k = currentKey();
 		if (!k) return;
-		await fetch(`/__writer/ai/card?${qs(k)}`, { method: 'POST', body: JSON.stringify({ id: card.id, status, reject }) }).catch(
-			() => host.toast("Couldn't save the card's status.", true),
-		);
+		const ok = await fetch(`/__writer/ai/card?${qs(k)}`, { method: 'POST', body: JSON.stringify({ id: card.id, status, ...how }) })
+			.then((r) => r.ok)
+			.catch(() => false);
+		if (!ok) return host.toast("Couldn't save the card's status.", true);
+		if (how.later) {
+			refreshTodo();
+			host.toast('Saved to To do.');
+		}
 	}
 
 	function show(card: Card) {
@@ -1193,6 +1244,7 @@ export function createAssistant(host: Host) {
 							if (frame) flush();
 							reply = null;
 							add(event.item, renderBriefNote(event.item));
+							if (event.item.target === 'brief' && event.item.section === 'To do') refreshTodo();
 					} else if (event.t === 'done') {
 						setUsage(event.total, event.context ?? context);
 					}
@@ -1412,6 +1464,7 @@ export function createAssistant(host: Host) {
 	function closeOverlays() {
 		notesEl.hidden = true;
 		archiveEl.hidden = true;
+		todoEl.hidden = true;
 	}
 
 	/** The brief (or his profile) as Markdown he can edit. Saved when he leaves it. */
@@ -1420,6 +1473,7 @@ export function createAssistant(host: Host) {
 		if (which === 'brief' && !slug) return host.toast('Open a post first: each post has its own brief.', true);
 		if (!notesEl.hidden && notesDirty) await saveNotes();
 		archiveEl.hidden = true;
+		todoEl.hidden = true;
 		notesWhich = which;
 		for (const b of notesEl.querySelectorAll<HTMLButtonElement>('[data-which]')) b.setAttribute('aria-pressed', String(b.dataset.which === which));
 		notesHint.textContent =
@@ -1453,6 +1507,7 @@ export function createAssistant(host: Host) {
 		notesText.value = (await res.json()).text;
 		notesDirty = false;
 		host.toast('Saved.');
+		if (notesWhich === 'brief') refreshTodo();
 	}
 
 	notesText.addEventListener('input', () => (notesDirty = true));
@@ -1466,11 +1521,123 @@ export function createAssistant(host: Host) {
 	});
 	$('claude-brief').addEventListener('click', () => (notesEl.hidden ? openNotes('brief') : $('claude-notes-close').click()));
 
+	// ----- To do: work for this post that isn't done yet, kept in its brief (decision 0015) -----
+
+	const todoEl = $('claude-todo-panel');
+	const todoList = $<HTMLUListElement>('claude-todo-list');
+	const todoCount = $('claude-todo-count');
+	const todoInput = $<HTMLInputElement>('claude-todo-input');
+	let todo: string[] = [];
+	/** Items ticked while the list is open: shown struck through, so a slip can be unticked. */
+	const ticked = new Set<string>();
+
+	async function refreshTodo() {
+		const slug = host.slug();
+		if (!slug) {
+			todo = [];
+			return showTodoCount();
+		}
+		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`)
+			.then((r) => (r.ok ? r.json() : null))
+			.catch(() => null);
+		if (!body || host.slug() !== slug) return;
+		todo = body.items ?? [];
+		showTodoCount();
+	}
+
+	function showTodoCount() {
+		todoCount.textContent = String(todo.length);
+		todoCount.hidden = !todo.length;
+		$('claude-todo').title = todo.length
+			? `To do: ${todo.length} thing${todo.length === 1 ? '' : 's'} for this post that ${todo.length === 1 ? "isn't" : "aren't"} done yet`
+			: "To do: work for this post that isn't done yet";
+		if (!todoEl.hidden) renderTodo();
+		if (mode === 'publish') runCheck();
+	}
+
+	async function changeTodo(add: string[], remove: string[]) {
+		const slug = host.slug();
+		if (!slug) return;
+		// Show it at once; the server's list replaces this when it answers.
+		todo = [...todo.filter((t) => !remove.includes(t)), ...add.filter((t) => !todo.includes(t))];
+		showTodoCount();
+		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`, { method: 'POST', body: JSON.stringify({ add, remove }) })
+			.then((r) => (r.ok ? r.json() : null))
+			.catch(() => null);
+		if (host.slug() !== slug) return;
+		if (!body) {
+			host.toast("Couldn't save To do.", true);
+			return refreshTodo();
+		}
+		todo = body.items ?? [];
+		showTodoCount();
+	}
+
+	function renderTodo() {
+		const row = (text: string, done: boolean) => {
+			const li = document.createElement('li');
+			li.classList.toggle('done', done);
+			const box = document.createElement('input');
+			box.type = 'checkbox';
+			box.checked = done;
+			box.id = `todo-${Math.random().toString(36).slice(2, 9)}`;
+			box.setAttribute('aria-label', done ? `Untick: ${text}` : `Done: ${text}`);
+			box.addEventListener('change', () => {
+				if (box.checked) {
+					ticked.add(text);
+					changeTodo([], [text]);
+				} else {
+					ticked.delete(text);
+					changeTodo([text], []);
+				}
+			});
+			const label = document.createElement('label');
+			label.htmlFor = box.id;
+			label.textContent = text;
+			li.append(box, label);
+			return li;
+		};
+		const rows = [...todo.filter((t) => !ticked.has(t)).map((t) => row(t, false)), ...[...ticked].filter((t) => !todo.includes(t)).map((t) => row(t, true))];
+		if (!rows.length) {
+			const li = document.createElement('li');
+			li.className = 'empty';
+			li.textContent = 'Nothing to do yet. When you put something off in a chat, or Save a dismissed card for later, it shows up here.';
+			rows.push(li);
+		}
+		todoList.replaceChildren(...rows);
+	}
+
+	async function openTodo() {
+		if (!host.slug()) return host.toast('Open a post first: each post has its own To do.', true);
+		if (!notesEl.hidden) {
+			if (notesDirty) await saveNotes();
+			notesEl.hidden = true;
+		}
+		archiveEl.hidden = true;
+		ticked.clear();
+		todoEl.hidden = false;
+		renderTodo();
+		await refreshTodo();
+		todoInput.focus();
+	}
+
+	$('claude-todo').addEventListener('click', () => (todoEl.hidden ? openTodo() : (todoEl.hidden = true)));
+	$('claude-todo-close').addEventListener('click', () => (todoEl.hidden = true));
+	$('claude-todo-edit').addEventListener('click', () => openNotes('brief'));
+	$('claude-todo-add').addEventListener('submit', (e) => {
+		e.preventDefault();
+		const text = todoInput.value.replace(/\s+/g, ' ').trim();
+		if (!text) return;
+		todoInput.value = '';
+		changeTodo([text], []);
+	});
+
 	/** Conversations started over with New chat, for this post: view, reopen or delete. */
 	async function openArchive() {
 		const slug = host.slug();
 		if (!slug) return;
 		notesEl.hidden = true;
+		todoEl.hidden = true;
 		archiveEl.hidden = false;
 		archiveBody.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Loading…' }));
 		const list: { id: string; mode: string; title: string; archived: string; messages: number }[] = await fetch(
@@ -1567,9 +1734,10 @@ export function createAssistant(host: Host) {
 	$('claude-history').addEventListener('click', () => (archiveEl.hidden ? openArchive() : (archiveEl.hidden = true)));
 	$('claude-archive-close').addEventListener('click', () => (archiveEl.hidden = true));
 	pane.addEventListener('keydown', (e) => {
-		if (e.key === 'Escape' && (!notesEl.hidden || !archiveEl.hidden)) {
+		if (e.key === 'Escape' && (!notesEl.hidden || !archiveEl.hidden || !todoEl.hidden)) {
 			e.stopPropagation();
 			if (!notesEl.hidden) $('claude-notes-close').click();
+			else if (!todoEl.hidden) todoEl.hidden = true;
 			else archiveEl.hidden = true;
 		}
 	});
@@ -1623,6 +1791,9 @@ export function createAssistant(host: Host) {
 			if (agentList.length) renderTabs();
 			renderAll();
 			setUsage(0, 0);
+			todo = [];
+			showTodoCount();
+			refreshTodo();
 			if (layout.pane() === 'claude') load();
 		},
 	};
