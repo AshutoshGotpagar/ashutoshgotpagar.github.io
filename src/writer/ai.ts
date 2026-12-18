@@ -12,6 +12,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
 import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, formatNotes } from './brief';
+import { pageProfile } from './check';
 import { HttpError, type Posts } from './posts';
 
 const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -33,7 +34,7 @@ export type DisplayItem =
 	/** `text` is what the panel shows (a chip's label); `message` is what was sent, when it differs. */
 	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot }
 	| { kind: 'assistant'; text: string }
-	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus }
+	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean }
 	| { kind: 'note'; text: string }
 	/** The conversation before this point was summarized; Claude carries on from the summary. */
 	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' }
@@ -181,6 +182,9 @@ export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, 
 
 Output only the Markdown that goes into the post: no preamble, no explanation, and no code fence around it. Keep the selection's Markdown structure (lists, links, code) unless the instruction asks to change it. Don't repeat text that surrounds the selection.`;
 
+/** What a post on this site can contain, so suggestions are ones he can act on. */
+const SITE_CAN = `What a post on this site can show: text, headings, lists, tables, block quotes, links, code blocks with syntax highlighting, and images, screenshots and GIFs (he pastes or drops them into the editor; they're stored with the post). Video files aren't supported; use a GIF, or a link to a video. A post can become .mdx to embed an interactive component (an Astro or React island) such as a live demo, a toggle or a small simulation. That is a separate piece of work, so suggest it only where trying something beats reading about it, and say what the demo would let the reader do.`;
+
 const TOOL_LINES: Record<string, string> = {
 	suggest_edit:
 		'suggest_edit: a concrete change to a passage: a rewrite, a removal (empty replacement), or a change of structure, such as bullets into a numbered list, one paragraph into two, or a sentence moved out of a list into its own paragraph.',
@@ -203,8 +207,14 @@ export function chatRules(a: Agent) {
 			`Cards put proposals in front of him to apply with one click; prefer them to pasting rewritten text into the chat. Quote the post exactly, as plain text without Markdown syntax or list markers. A quote may span several paragraphs or list items (put each on its own line); to change structure, quote the whole blocks involved. Make each quote long enough to be unique. Never ask him to delete or move something by hand when a suggest_edit can do it. Nothing changes until he applies a card, and you'll be told which cards he applied, dismissed or undid.`,
 		);
 	}
+	if (cards.length) {
+		parts.push(
+			`Answer the way he asked. When he asks a question, or for your opinion or feedback (what's missing, what works, what you think), answer in the chat and make no cards; at the end, offer to turn specific points into suggestions. Make cards when he asks for changes (fix, rewrite, suggest edits, draft, tighten) or takes up your offer${['review', 'publish', 'outline', 'draft'].includes(a.id) ? ', or because making them is this tab\'s job' : ''}. A dismissed card was only set aside for now: offer it again if he asks for it. Anything under Rejected in the brief he asked never to see again.`,
+			SITE_CAN,
+		);
+	}
 	parts.push(
-		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, Sources, and Rejected (suggestions he dismissed; don't make them again).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
+		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, Sources, and Rejected (suggestions he asked never to see again; don't make them).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away, before you write your reply: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
 	);
 	if (a.profile) {
 		parts.push(
@@ -274,7 +284,7 @@ export const TOOLS: ToolDef[] = [
 	{
 		name: 'update_brief',
 		description: "Add or remove items in one section of the post's brief, the notes every assistant tab shares. Saved immediately.",
-		ack: 'Saved to the brief.',
+		ack: "Saved to the brief. He has already seen everything you wrote before this call; don't repeat it. Carry on only if you had more to say.",
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -289,7 +299,7 @@ export const TOOLS: ToolDef[] = [
 	{
 		name: 'update_profile',
 		description: 'Add or remove lasting facts about the author or his setup, shared by all his posts. Saved immediately.',
-		ack: 'Saved to his profile.',
+		ack: "Saved to his profile. He has already seen everything you wrote before this call; don't repeat it. Carry on only if you had more to say.",
 		input_schema: {
 			type: 'object',
 			additionalProperties: false,
@@ -521,15 +531,17 @@ export class Assistant {
 		await this.notes.removeBrief(slug);
 	}
 
-	async setCard(slug: string, mode: string, id: string, status: CardStatus) {
+	/** reject: he chose "Don't suggest again", so it goes under Rejected in the brief for every tab. */
+	async setCard(slug: string, mode: string, id: string, status: CardStatus, reject = false) {
 		const thread = await this.thread(slug, mode);
 		const card = thread.display.find((d) => d.kind === 'card' && d.id === id);
 		if (!card || card.kind !== 'card') throw new HttpError(404, 'No such card.');
-		const was = card.status;
 		card.status = status;
+		const newlyRejected = reject && status === 'dismissed' && !card.rejected;
+		if (newlyRejected) card.rejected = true;
 		await this.save(slug, mode, thread);
-		// What he dismissed goes in the brief, so no tab suggests it again.
-		if (status === 'dismissed' && was !== 'dismissed') {
+		// A plain Dismiss is reported to this conversation only; it doesn't rule the idea out.
+		if (newlyRejected) {
 			const x = card.input;
 			const what = x.quote ?? x.after ?? x.field ?? '';
 			const proposal = x.replacement ?? x.note ?? x.markdown ?? (Array.isArray(x.options) ? x.options.join(' / ') : '');
@@ -703,13 +715,40 @@ export class Assistant {
 				await this.save(slug, mode, thread);
 
 				let text: Extract<DisplayItem, { kind: 'assistant' }> | null = null;
+				// After a tool call Claude sometimes writes its whole answer again. Text that starts a new
+				// paragraph is held back while it repeats the previous one, and dropped if it is a repeat.
+				let prior = '';
+				let held: string | null = null;
+				const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+				const write = (delta: string) => {
+					if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
+					text.text += delta;
+					emit({ t: 'text', text: delta });
+				};
 				const hooks: TurnHooks = {
 					text: (delta) => {
-						if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
-						text.text += delta;
-						emit({ t: 'text', text: delta });
+						if (!text && held === null && norm(prior).length > 80) held = '';
+						if (held !== null) {
+							held += delta;
+							const h = norm(held);
+							const p = norm(prior);
+							if (p.startsWith(h)) {
+								if (h.length >= p.length) held = null; // a complete repeat: drop it
+								return;
+							}
+							if (h.startsWith(p)) {
+								// The repeat ended inside this chunk: keep only what comes after it.
+								let i = 0;
+								while (i < held.length && norm(held.slice(0, i)) !== p) i++;
+								delta = held.slice(i);
+							} else delta = held; // not a repeat after all
+							held = null;
+							if (!delta.trim()) return;
+						}
+						write(delta);
 					},
 					card: (id, tool, toolInput) => {
+						if (text) prior = text.text;
 						text = null; // text after a card starts a new paragraph in the panel
 						if (validInput(tool, toolInput)) return; // Claude was told the input was invalid
 						if (!a.tools.includes(tool)) return; // not this tab's tool
@@ -733,6 +772,7 @@ export class Assistant {
 						emit({ t: 'card', card });
 					},
 					activity: (line) => {
+						if (text) prior = text.text;
 						text = null;
 						thread.display.push({ kind: 'note', text: line });
 						emit({ t: 'activity', text: line });
@@ -941,7 +981,14 @@ export class Assistant {
 		for (const d of thread.display) {
 			if (d.kind !== 'card' || (thread.reported[d.id] ?? 'open') === d.status) continue;
 			const what = d.input.quote ?? d.input.after ?? d.input.field ?? '';
-			const did = d.status === 'open' ? 'undid (after applying)' : d.status;
+			const did =
+				d.status === 'open'
+					? 'undid (after applying)'
+					: d.status === 'dismissed'
+						? d.rejected
+							? 'dismissed, and asked never to see again,'
+							: 'dismissed for now (not ruled out; offer it again only if he asks)'
+						: d.status;
 			changes.push(`- ${did} your ${d.tool} card${what ? ` on "${String(what).slice(0, 80)}"` : ''}`);
 			thread.reported[d.id] = d.status;
 		}
@@ -975,6 +1022,8 @@ export class Assistant {
 		);
 		thread.postHash = postHash;
 
+		if (a.layout && input.post.body.trim())
+			parts.push(`<page_profile>\nHow the post will look on the page, worked out from its Markdown (you can't see the rendered page).\n${pageProfile(input.post)}\n</page_profile>`);
 		if (input.selection?.trim()) parts.push(`<selected_in_editor>\n${input.selection.trim()}\n</selected_in_editor>`);
 		if (input.check?.trim())
 			parts.push(

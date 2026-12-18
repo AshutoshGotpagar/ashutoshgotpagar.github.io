@@ -79,3 +79,98 @@ export function checkPost(post: { title: string; description: string; body: stri
 
 /** One line per issue, for telling Claude what the quick check already found. */
 export const describeIssues = (issues: Issue[]) => issues.map((i) => `- ${i.line ? `line ${i.line}: ` : ''}${i.message}`).join('\n');
+
+// ---------- page profile ----------
+
+const WORDS_PER_MINUTE = 230;
+const countWords = (s: string) => (s.match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu) ?? []).length;
+
+type Block = { kind: 'heading' | 'para' | 'list' | 'code' | 'image' | 'quote' | 'table' | 'other'; words: number; text: string; level?: number; lang?: string; alt?: string; src?: string };
+
+/** The post as a sequence of blocks: enough to see its shape, not a Markdown parser. */
+function blocks(body: string): Block[] {
+	const out: Block[] = [];
+	const lines = body.split('\n');
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+-]*)/);
+		if (fence) {
+			let j = i + 1;
+			while (j < lines.length && !lines[j].trimStart().startsWith(fence[1])) j++;
+			out.push({ kind: 'code', words: 0, text: '', lang: fence[2] });
+			i = j;
+			continue;
+		}
+		if (!line.trim()) continue;
+		const h = line.match(/^(#{1,6})\s+(.*)/);
+		if (h) {
+			out.push({ kind: 'heading', words: 0, text: h[2].trim(), level: h[1].length });
+			continue;
+		}
+		const img = line.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)/);
+		if (img) {
+			out.push({ kind: 'image', words: 0, text: line, alt: img[1], src: img[2] });
+			continue;
+		}
+		// Gather the rest of the block: lines up to a blank line or a new kind of block.
+		const kind: Block['kind'] = /^\s*([-*+]|\d+[.)])\s/.test(line) ? 'list' : /^\s*>/.test(line) ? 'quote' : /^\s*\|/.test(line) ? 'table' : 'para';
+		const buf = [line];
+		while (i + 1 < lines.length && lines[i + 1].trim() && !/^(#{1,6}\s|\s*(`{3,}|~{3,})|\s*!\[)/.test(lines[i + 1])) buf.push(lines[++i]);
+		const text = buf.join('\n');
+		out.push({ kind, words: countWords(text.replace(/`[^`]*`/g, 'x').replace(/\]\([^)]*\)/g, ']')), text });
+	}
+	return out;
+}
+
+/**
+ * How the post will read on the page, worked out from its Markdown: length, sections, where long
+ * stretches of plain text are, and what visuals and code it has. Given to the Review tab, which
+ * can't see the rendered page.
+ */
+export function pageProfile(post: { title: string; description: string; body: string }): string {
+	const bs = blocks(post.body);
+	const words = bs.reduce((n, b) => n + b.words, 0);
+	const minutes = Math.max(1, Math.round(words / WORDS_PER_MINUTE));
+	const images = bs.filter((b) => b.kind === 'image');
+	const gifs = images.filter((b) => /\.gif$/i.test(b.src ?? ''));
+	const code = bs.filter((b) => b.kind === 'code');
+	const placeholders = bs.filter((b) => b.kind !== 'code' && /\[TODO[^\]]*(screenshot|image|gif|video|diagram|photo|picture)/i.test(b.text));
+
+	// Sections: the intro before the first heading, then each ## or ### heading.
+	type Section = { title: string; level: number; words: number; images: number; code: number; lists: number };
+	const sections: Section[] = [{ title: '(intro, before the first heading)', level: 2, words: 0, images: 0, code: 0, lists: 0 }];
+	for (const b of bs) {
+		if (b.kind === 'heading' && (b.level ?? 2) >= 2) sections.push({ title: b.text, level: b.level ?? 2, words: 0, images: 0, code: 0, lists: 0 });
+		const s = sections[sections.length - 1];
+		s.words += b.words;
+		if (b.kind === 'image') s.images++;
+		if (b.kind === 'code') s.code++;
+		if (b.kind === 'list') s.lists++;
+	}
+	if (!sections[0].words && !sections[0].images && !sections[0].code) sections.shift();
+
+	// The longest stretch of paragraphs with nothing to break them up (heading, list, image, code, quote, table).
+	let run = 0;
+	let runStart = '';
+	let longest = { words: 0, start: '' };
+	for (const b of bs) {
+		if (b.kind === 'para') {
+			if (!run) runStart = b.text;
+			run += b.words;
+			if (run > longest.words) longest = { words: run, start: runStart };
+		} else run = 0;
+	}
+	const longParas = bs.filter((b) => b.kind === 'para' && b.words > 110);
+
+	const lines = [
+		`About ${words} words, ${minutes} min read. ${sections.length} section${sections.length === 1 ? '' : 's'}, ${images.length} image${images.length === 1 ? '' : 's'}${gifs.length ? ` (${gifs.length} GIF)` : ''}, ${code.length} code block${code.length === 1 ? '' : 's'}.`,
+		'Sections (words · images · code blocks · lists):',
+		...sections.map((s) => `${'  '.repeat(Math.max(0, s.level - 2))}- ${s.title}: ${s.words} · ${s.images} · ${s.code} · ${s.lists}`),
+		`Longest stretch of plain paragraphs with nothing to break it up: ${longest.words} words${longest.start ? `, starting "${longest.start.replace(/\s+/g, ' ').slice(0, 60)}…"` : ''}.`,
+	];
+	if (longParas.length) lines.push(`Paragraphs over 110 words: ${longParas.length} (${longParas.map((b) => `"${b.text.replace(/\s+/g, ' ').slice(0, 40)}…" ${b.words}`).join('; ')}).`);
+	if (placeholders.length) lines.push(`Visuals still marked TODO: ${placeholders.length}.`);
+	const noAlt = images.filter((b) => !b.alt?.trim()).length;
+	if (noAlt) lines.push(`Images without alt text: ${noAlt}.`);
+	return lines.join('\n');
+}

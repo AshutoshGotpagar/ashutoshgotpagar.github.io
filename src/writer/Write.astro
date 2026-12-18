@@ -1480,6 +1480,23 @@ import { Font } from 'astro:assets';
 				letter-spacing: 0;
 				font-weight: 600;
 			}
+			/* On a dismissed card: rule the idea out for good. Quiet, since most dismissals are "not now". */
+			.card-never {
+				margin-left: 0.6em;
+				padding: 0;
+				border: 0;
+				background: none;
+				font: inherit;
+				text-transform: none;
+				letter-spacing: 0;
+				color: var(--muted);
+				text-decoration: underline;
+				text-underline-offset: 2px;
+				cursor: pointer;
+			}
+			.card-never:hover {
+				color: var(--text);
+			}
 			.card .before {
 				text-decoration: line-through;
 				color: var(--del-text);

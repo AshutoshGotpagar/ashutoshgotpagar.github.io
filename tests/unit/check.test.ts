@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { checkPost } from '../../src/writer/check';
+import { checkPost, pageProfile } from '../../src/writer/check';
 
 const post = (body: string, extra: Partial<{ title: string; description: string }> = {}) => ({ title: 'T', description: 'D', body, ...extra });
 const kinds = (body: string, posts?: string[]) => checkPost(post(body), posts).map((i) => `${i.kind}@${i.line}`);
@@ -40,5 +40,51 @@ describe('quick check', () => {
 
 	test('missing title and description', () => {
 		expect(checkPost(post('x', { title: ' ', description: '' })).map((i) => i.kind)).toEqual(['no-title', 'no-description']);
+	});
+});
+
+describe('pageProfile', () => {
+	const body = [
+		'Intro line one about the problem.',
+		'',
+		'## Why',
+		'',
+		`${'word '.repeat(120).trim()}.`,
+		'',
+		`${'more '.repeat(60).trim()}.`,
+		'',
+		'## How it works',
+		'',
+		'- a step',
+		'- another step',
+		'',
+		'```lua',
+		'local x = 1',
+		'```',
+		'',
+		'![](../../assets/blog/x/switch.gif)',
+		'',
+		'[TODO: screenshot of the switcher]',
+	].join('\n');
+	const p = pageProfile(post(body));
+
+	test('counts words, sections, images and code', () => {
+		expect(p).toContain('1 image (1 GIF), 1 code block');
+		expect(p).toContain('- (intro, before the first heading): 6 · 0 · 0 · 0');
+		expect(p).toContain('- How it works:');
+	});
+
+	test('finds the longest stretch of plain text and long paragraphs', () => {
+		expect(p).toContain('nothing to break it up: 180 words');
+		expect(p).toContain('Paragraphs over 110 words: 1');
+	});
+
+	test('flags visuals still marked TODO and images without alt text', () => {
+		expect(p).toContain('Visuals still marked TODO: 1.');
+		expect(p).toContain('Images without alt text: 1.');
+	});
+
+	test('ignores what is inside code blocks', () => {
+		expect(pageProfile(post('```md\n## Not a heading\n![](x.png)\n```'))).toContain('0 images, 1 code block');
 	});
 });

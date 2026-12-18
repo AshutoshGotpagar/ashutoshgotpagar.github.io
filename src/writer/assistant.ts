@@ -28,7 +28,7 @@ export interface Host {
 }
 
 type CardStatus = 'open' | 'applied' | 'dismissed';
-type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus };
+type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean };
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
 type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
 type BriefNote = { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
@@ -796,8 +796,18 @@ export function createAssistant(host: Host) {
 			if (card.status !== 'open') {
 				const s = document.createElement('span');
 				s.className = 'card-status';
-				s.textContent = card.status === 'applied' ? (card.tool === 'comment' ? 'Done' : 'Applied') : 'Dismissed';
+				s.textContent = card.status === 'applied' ? (card.tool === 'comment' ? 'Done' : 'Applied') : card.rejected ? 'Dismissed · not again' : 'Dismissed';
 				h.append(s);
+				// Dismissing only hides a card. Keeping a tab from suggesting it again is a separate choice.
+				if (card.status === 'dismissed' && !card.rejected) {
+					const never = document.createElement('button');
+					never.type = 'button';
+					never.className = 'card-never';
+					never.textContent = "Don't suggest again";
+					never.title = 'Adds this to Rejected in the brief, so no tab suggests it again. You can remove it there.';
+					never.addEventListener('click', () => setStatus(card, 'dismissed', true));
+					h.append(never);
+				}
 			}
 			return h;
 		};
@@ -888,12 +898,13 @@ export function createAssistant(host: Host) {
 		log.querySelector(`.card[data-id="${CSS.escape(card.id)}"]`)?.replaceWith(renderCard(card));
 	}
 
-	async function setStatus(card: Card, status: CardStatus) {
+	async function setStatus(card: Card, status: CardStatus, reject = false) {
 		card.status = status;
+		if (reject) card.rejected = true;
 		rerenderCard(card);
 		const k = currentKey();
 		if (!k) return;
-		await fetch(`/__writer/ai/card?${qs(k)}`, { method: 'POST', body: JSON.stringify({ id: card.id, status }) }).catch(
+		await fetch(`/__writer/ai/card?${qs(k)}`, { method: 'POST', body: JSON.stringify({ id: card.id, status, reject }) }).catch(
 			() => host.toast("Couldn't save the card's status.", true),
 		);
 	}

@@ -201,9 +201,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, { ok: true });
 
 		case 'POST /ai/card': {
-			const { id, status } = JSON.parse((await readBody(req)).toString('utf8'));
+			const { id, status, reject } = JSON.parse((await readBody(req)).toString('utf8'));
 			if (!['open', 'applied', 'dismissed'].includes(status)) throw new HttpError(400, 'Bad status.');
-			await ai.setCard(slug(), mode(), String(id), status as CardStatus);
+			await ai.setCard(slug(), mode(), String(id), status as CardStatus, reject === true);
 			return send(res, 200, { ok: true });
 		}
 

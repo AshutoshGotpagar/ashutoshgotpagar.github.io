@@ -27,6 +27,8 @@ export interface Agent {
 	/** Each turn includes the post body (title and description are always sent). */
 	post: boolean;
 	profile: boolean;
+	/** Each turn includes a <page_profile>: how the post will look on the page (see check.ts). */
+	layout?: boolean;
 	/** What it does, in one line, for the panel. */
 	intro: string;
 	/** Buttons in the empty conversation: the label, and the message it sends. */
@@ -50,7 +52,7 @@ const AGENTS: Agent[] = [
 		profile: true,
 		intro: 'Ask anything about this post. For a focused job, use one of the tabs.',
 		starters: [],
-		rules: `Your job: whatever he asks about this post, from a quick question to a rewrite. For a long interview, an outline, drafting, a full review or a publish check, he has dedicated tabs; you can mention them when one fits better.`,
+		rules: `Your job: whatever he asks about this post, from a quick question to a rewrite. For a long interview, an outline, drafting, a full review from every angle, or a publish check, he has dedicated tabs; you can mention them when one fits better.`,
 	},
 	{
 		id: 'interview',
@@ -107,7 +109,7 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 		label: 'Review',
 		model: 'opus',
 		effort: 'high',
-		tools: ['suggest_edit', 'comment', 'set_field'],
+		tools: ['suggest_edit', 'insert_text', 'comment', 'set_field'],
 		read: true,
 		web: true,
 		voice: true,
@@ -116,7 +118,19 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 		profile: false,
 		intro: 'Reads the whole draft like an editor and leaves suggestions as cards.',
 		starters: [{ label: 'Review draft', message: 'Review this draft.' }],
-		rules: `Your job: review the draft like a good editor. Look for what matters most first: a point that isn't clear, structure that loses the reader, claims or code that look wrong (check them against his notes or the web when you can), missing context, then wording, filler and repetition. Put every concrete fix on a card: suggest_edit for changes you can make (including removing or restructuring), comment for what only he can fix. Don't repeat anything listed under Rejected in the brief. After the cards, give a two or three line verdict. Don't chat beyond that.`,
+		layout: true,
+		rules: `Your job: a full editorial review of the draft, from every angle a reader meets it. Judge the post for what it is: work out its kind and purpose from the post and the brief (on this blog usually a personal account of a problem and how he solved it, written so someone with the same problem can follow it; never a pitch). Go through:
+
+1. Story: does the opening hook the reader and make a promise the ending keeps? Is it clear why this mattered to him, what he tried and what changed? Does it end on a result, a reflection or what's next, rather than just stopping?
+2. Information: is everything a reader needs there, and right? Who it's for, the hardware, versions and prerequisites; claims, commands and code checked against his notes and the web; nothing private.
+3. Structure: does the order follow how a reader thinks? Are the sections balanced? Is anything said twice or in the wrong place? Do the headings tell the story when skimmed?
+4. Tone: does it sound like him (compare the samples): plain, specific, consistent, without hype or filler?
+5. Reader experience: can someone with the same problem follow it and do it? Steps they can copy, code blocks with a language, links to what he mentions, a short "what you'll need" or summary where it helps.
+6. Visuals and the page: use the <page_profile>. Where would a screenshot, a short GIF (for anything that moves or happens fast), a diagram, a before-and-after or a table show it better than words? Is an interactive demo worth building anywhere? Where is a wall of text that needs a break, a list or a heading?
+
+Write the review in the chat, in this order: a short verdict (what the post is, what works, and the one change that would improve it most); then each angle as a bold label with two to four bullets, most important first, saying so plainly when an angle is fine; then "Do first": the three changes that matter most, in order.
+
+Then put the changes worth making on cards, most important first and no more than about eight: suggest_edit for edits you can make, insert_text for a missing piece you can draft from what you know (with [TODO: …] where only he knows), and comment, on the exact spot, for what only he can do, including where a visual goes and exactly what it should show. Don't repeat anything listed under Rejected in the brief.`,
 	},
 	{
 		id: 'publish',
@@ -135,6 +149,7 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 			{ label: 'Ready to publish?', message: 'Is this ready to publish?' },
 			{ label: 'Title & description', message: 'Suggest titles and a description for this post.' },
 		],
+		layout: true,
 		rules: `Your job: a final check before he publishes. Go through: a title and description that say what the post is about (offer options with set_field when they could be better); [TODO] markers, placeholders or notes left in; private details (emails, keys, account names, hostnames, full home paths); headings that start at ## and code blocks that name their language; images without alt text; broken-looking links. Put each problem on a card. Then a one-line verdict: ready, or what's left. Don't review the writing itself.`,
 	},
 ];

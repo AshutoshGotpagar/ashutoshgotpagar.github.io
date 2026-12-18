@@ -80,6 +80,10 @@ createServer(async (req, res) => {
 	if (lastText.includes('<compact_request>')) {
 		return stream(res, [text('He moved his site to Astro over a weekend; the build takes 2 seconds. He applied the tightened opening and the title "Moving my site to Astro in a weekend". Open question: what the old build took.')], 'end_turn', input);
 	}
+	// Claude writing its whole answer again after a tool call, then one new sentence.
+	const ECHO = 'Here is my feedback on the structure. The opening works, the ending is missing, and the setup steps need their own section so a reader can follow them.';
+	if (lastText.includes('ECHO')) return stream(res, [text(ECHO), tool('update_brief', { section: 'Angle', add: ['E2E: a personal account, not a pitch.'], remove: [] })], 'tool_use', input);
+	if (afterTools && body.messages.some((m) => JSON.stringify(m.content).includes('ECHO please'))) return stream(res, [text(`${ECHO} One more thing: add a GIF.`)], 'end_turn', input);
 	if (afterTools) return stream(res, [text('Overall: a solid start. Tighten the opening and back up the numbers.')], 'end_turn', input);
 	if (lastText.includes('Review this draft')) {
 		return stream(res, [

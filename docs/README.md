@@ -27,3 +27,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0011](decisions/0011-compact-long-chats.md) | Compact long chats the way Claude Code does, and show the context size | Accepted |
 | [0012](decisions/0012-replies-survive-and-rewind.md) | Replies run on their own, and messages can be edited by branching the session | Accepted |
 | [0013](decisions/0013-agent-tabs-and-brief.md) | Agents in tabs, sharing a brief instead of a conversation | Accepted |
+| [0014](decisions/0014-answer-the-ask-and-full-review.md) | Answer the way he asked; a full review from every angle; Dismiss means "not now" | Accepted |

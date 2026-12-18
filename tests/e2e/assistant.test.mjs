@@ -375,7 +375,7 @@ await click('#claude-notes-close');
 await sleep(500);
 ok(readFileSync(BRIEF, 'utf8').includes('- Typed by hand.') && (await js(`document.getElementById('claude-notes').hidden`)), 'edits to the brief save when it closes');
 await shot('c12-review-tab');
-// Dismissed suggestions go under Rejected.
+// Dismiss only hides a card; "Don't suggest again" puts it under Rejected.
 await tab('Chat');
 await sleep(800);
 await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'STRUCTURE again'; document.getElementById('claude-form').requestSubmit(); })()`);
@@ -383,7 +383,22 @@ await waitFor(`document.querySelectorAll('#claude-log .card.suggest_edit.open').
 await busyDone();
 await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.open')].find(c => c.textContent.includes('Remove me please')); [...c.querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click(); })()`);
 await sleep(500);
-ok(/## Rejected\n(_.*_\n)?- suggest_edit on "Remove me please\./.test(readFileSync(BRIEF, 'utf8')), 'a dismissed suggestion is listed under Rejected in the brief');
+const rejectedLine = () => /## Rejected\n(_.*_\n)?- suggest_edit on "Remove me please\./.test(readFileSync(BRIEF, 'utf8'));
+ok(!rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].some(c => c.textContent.includes('Remove me please') && c.querySelector('.card-never'))`)), 'Dismiss only sets a card aside: nothing goes under Rejected, and the card offers "Don\'t suggest again"');
+await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).querySelector('.card-never').click()`);
+await sleep(500);
+ok(rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).textContent.includes('not again')`)), '"Don\'t suggest again" lists it under Rejected in the brief');
+// Claude repeating its whole answer after a tool call shows it once, keeping anything new after it.
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'ECHO please'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.getElementById('claude-log').textContent.includes('One more thing: add a GIF.')`, 'the echoed reply');
+await busyDone();
+const echoCount = () => js(`document.getElementById('claude-log').textContent.split('The opening works, the ending is missing').length - 1`);
+ok((await echoCount()) === 1, 'a reply Claude repeats after a tool call is shown once, with the new sentence kept');
+await navigate(page, `${BASE}/write?post=${SLUG}`);
+await sleep(2500);
+await tab('Chat');
+await sleep(800);
+ok((await echoCount()) === 1, '…and saved once');
 // New chat archives; Past chats can view, reopen and delete.
 const chatMessages = await js(`document.querySelectorAll('#claude-log .msg.user').length`);
 await click('#claude-new');
