@@ -29,3 +29,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0013](decisions/0013-agent-tabs-and-brief.md) | Agents in tabs, sharing a brief instead of a conversation | Accepted |
 | [0014](decisions/0014-answer-the-ask-and-full-review.md) | Answer the way he asked; a full review from every angle; Dismiss means "not now" | Accepted |
 | [0015](decisions/0015-to-do-in-the-brief.md) | A To do section in the brief, for work agreed for later | Accepted |
+| [0016](decisions/0016-panel-header-menu.md) | The panel header holds what's shared; one menu for the rest; starters belong to their tab | Accepted |

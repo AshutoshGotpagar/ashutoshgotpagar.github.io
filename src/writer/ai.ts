@@ -423,8 +423,9 @@ export class Assistant {
 		this.notes = new NotesStore(root);
 	}
 
-	status() {
-		return this.backend.status();
+	/** The backend's state, and where long chats are compacted (the panel's meter fills towards it). */
+	async status() {
+		return { ...(await this.backend.status()), compactAt: this.compactAt };
 	}
 
 	private options(a: Agent): TurnOptions {
@@ -509,20 +510,24 @@ export class Assistant {
 		await writeFile(this.file(slug, mode), JSON.stringify(thread));
 	}
 
-	/** Which tabs have a conversation, and which are answering: for the tab bar. */
+	/** Which tabs have a conversation, how many open suggestions each has, and which are answering: for the tab bar. */
 	async overview(slug: string) {
 		await this.migrate(slug);
 		const files = await readdir(this.postDir(slug)).catch(() => [] as string[]);
-		const out: Record<string, { messages: number; busy: boolean }> = {};
+		const out: Record<string, { messages: number; open: number; busy: boolean }> = {};
 		for (const f of files) {
 			if (!f.endsWith('.json')) continue;
 			const mode = f.slice(0, -5);
 			const t = await this.thread(slug, mode);
-			out[mode] = { messages: t.display.filter((d) => d.kind === 'user').length, busy: this.busy.has(key(slug, mode)) };
+			out[mode] = {
+				messages: t.display.filter((d) => d.kind === 'user').length,
+				open: t.display.filter((d) => d.kind === 'card' && d.status === 'open').length,
+				busy: this.busy.has(key(slug, mode)),
+			};
 		}
 		for (const k of this.busy) {
 			const [s, mode] = k.split(':');
-			if (s === slug) out[mode] = { messages: out[mode]?.messages ?? 1, busy: true };
+			if (s === slug) out[mode] = { messages: out[mode]?.messages ?? 1, open: out[mode]?.open ?? 0, busy: true };
 		}
 		return out;
 	}

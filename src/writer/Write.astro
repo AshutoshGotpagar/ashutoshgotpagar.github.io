@@ -89,12 +89,20 @@ import { Font } from 'astro:assets';
 				<span class="pane-title preview-only">Preview</span>
 				<span class="hint preview-only">The real post page, refreshed on every save</span>
 				<span class="pane-title claude-only"><span class="spark" aria-hidden="true">✦</span> Claude</span>
-				<span id="claude-cost" class="hint claude-only"></span>
+				<span id="claude-cost" class="claude-only meter" tabindex="0" role="meter" aria-label="Context" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span class="meter-bar" aria-hidden="true"><span class="meter-fill"></span></span><span class="meter-label"></span></span>
 				<span class="spacer"></span>
-				<button id="claude-compact" class="claude-only small quiet" title="Summarize the conversation so far, so each new message re-reads less" hidden>Compact</button>
-				<button id="claude-new" class="claude-only small quiet labelled" title="New chat: start this tab over. The current conversation goes to Past chats; the brief keeps what mattered." aria-label="New chat"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg><span>New chat</span></button>
-				<button id="claude-history" class="claude-only small quiet labelled" title="Past chats: conversations you started over, for this post" aria-label="Past chats"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5M12 7v5l3 2"></path></svg><span>Past chats</span></button>
-				<button id="claude-find" class="claude-only icon" title="Search this chat (Ctrl+F)" aria-label="Search this chat"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></button>
+				<button id="claude-todo" class="claude-only small quiet brief-btn todo-btn" title="To do: work for this post that isn't done yet" aria-label="To do"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"></path></svg><span class="todo-label">To do</span><span id="claude-todo-count" class="todo-count" hidden></span></button>
+				<button id="claude-brief" class="claude-only small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
+				<div class="claude-only menu-wrap">
+					<button id="claude-more" type="button" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="claude-menu" title="New chat, past chats, compact, search" aria-label="More"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg></button>
+					<div id="claude-menu" class="menu" role="menu" aria-label="Chat" hidden>
+						<div id="claude-menu-info" class="menu-info"></div>
+						<button id="claude-new" type="button" role="menuitem" title="Start this tab over. The current conversation goes to Past chats; the brief keeps what mattered.">New chat</button>
+						<button id="claude-history" type="button" role="menuitem" title="Conversations you started over, for this post">Past chats</button>
+						<button id="claude-compact" type="button" role="menuitem" title="Summarize the conversation so far, so each new message re-reads less" hidden>Compact</button>
+						<button id="claude-find" type="button" role="menuitem" title="Search this chat">Search <kbd>Ctrl</kbd> <kbd>F</kbd></button>
+					</div>
+				</div>
 				<button id="pane-close" class="icon" title="Hide the panel">
 					<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
 				</button>
@@ -104,9 +112,6 @@ import { Font } from 'astro:assets';
 			<div id="claude" class="claude">
 				<div class="tabs-row">
 					<div id="claude-tabs" class="tabs" role="tablist" aria-label="What Claude helps with"></div>
-					<span id="claude-model" class="model-chip"></span>
-					<button id="claude-todo" class="small quiet brief-btn todo-btn" title="To do: work for this post that isn't done yet" aria-label="To do"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"></path></svg><span class="todo-label">To do</span><span id="claude-todo-count" class="todo-count" hidden></span></button>
-					<button id="claude-brief" class="small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
 				</div>
 				<div id="claude-search" class="search-row" hidden>
 					<input id="claude-search-input" type="search" placeholder="Search this chat" aria-label="Search this chat" />
@@ -165,14 +170,7 @@ import { Font } from 'astro:assets';
 
 				<div class="composer">
 					<div id="claude-check" class="quick-check" hidden></div>
-					<div id="claude-actions" class="actions">
-						<button data-action="interview">Interview me</button>
-						<button data-action="outline">Outline</button>
-						<button data-action="draft">Draft section</button>
-						<button data-action="review">Review draft</button>
-						<button data-action="title">Title &amp; description</button>
-						<button data-action="publish">Ready to publish?</button>
-					</div>
+					<div id="claude-starters" class="actions" hidden></div>
 					<div id="claude-selection" class="sel-chip" hidden>
 						<span></span><button type="button" title="Don't include the selection" aria-label="Don't include the selection">×</button>
 					</div>
@@ -950,7 +948,7 @@ import { Font } from 'astro:assets';
 				color: var(--muted);
 				font-size: 0.86em;
 				font-weight: 600;
-				padding: 0.7em 0.65em 0.6em;
+				padding: 0.7em 0.55em 0.6em;
 				border-bottom: 2px solid transparent;
 				white-space: nowrap;
 			}
@@ -977,6 +975,134 @@ import { Font } from 'astro:assets';
 				background: var(--claude);
 				animation: pulse 1s infinite alternate;
 			}
+			/* A reply finished here while he was in another tab. */
+			.tabs button.unseen:not(.answering)::after {
+				background: var(--claude);
+				width: 7px;
+				height: 7px;
+				top: 0.5em;
+			}
+			/* Open suggestions in this tab: a small count after the name. */
+			.tabs button[data-count]:not(.answering)::after {
+				content: attr(data-count);
+				position: static;
+				display: inline-block;
+				width: auto;
+				height: auto;
+				min-width: 1.4em;
+				margin-left: 0.25em;
+				padding: 0 0.25em;
+				border-radius: 999px;
+				background: var(--claude-soft);
+				color: var(--claude);
+				font-size: 0.68rem;
+				font-weight: 700;
+				line-height: 1.5;
+				text-align: center;
+				vertical-align: 1px;
+				animation: none;
+			}
+			.tabs button.unseen[data-count]:not(.answering)::after {
+				background: var(--claude);
+				color: var(--surface);
+			}
+			.tabs button:focus-visible {
+				outline: 2px solid var(--claude);
+				outline-offset: -3px;
+				border-radius: 6px;
+			}
+			/* The context meter: a bar filling towards the point where the chat is compacted. */
+			.meter {
+				display: inline-flex;
+				align-items: center;
+				gap: 0.4em;
+				flex-shrink: 1;
+				min-width: 0;
+				color: var(--muted);
+				font-size: 0.82em;
+				cursor: help;
+				white-space: nowrap;
+				border-radius: 5px;
+			}
+			.meter[hidden] {
+				display: none;
+			}
+			.meter-bar {
+				position: relative;
+				flex-shrink: 0;
+				width: 3.2em;
+				height: 5px;
+				border-radius: 999px;
+				background: var(--line);
+				overflow: hidden;
+			}
+			.meter-fill {
+				position: absolute;
+				inset: 0 auto 0 0;
+				width: 0;
+				border-radius: inherit;
+				background: var(--claude);
+			}
+			.meter.high .meter-fill {
+				background: var(--warn);
+			}
+			.meter-label {
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			/* The ⋯ menu: New chat, Past chats, Compact and Search. */
+			.menu-wrap {
+				position: relative;
+				flex-shrink: 0;
+			}
+			.menu {
+				position: absolute;
+				top: calc(100% + 6px);
+				right: 0;
+				z-index: 20;
+				min-width: 13.5em;
+				display: flex;
+				flex-direction: column;
+				padding: 0.35em;
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				background: var(--surface);
+				box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+			}
+			.menu[hidden] {
+				display: none;
+			}
+			.menu button {
+				display: flex;
+				align-items: center;
+				gap: 0.3em;
+				border: 0;
+				background: none;
+				text-align: left;
+				padding: 0.5em 0.65em;
+				border-radius: 6px;
+				font-size: 0.92em;
+				color: var(--text);
+			}
+			.menu button[hidden] {
+				display: none;
+			}
+			.menu button:hover,
+			.menu button:focus-visible {
+				background: var(--claude-soft);
+				outline: none;
+			}
+			.menu kbd:first-of-type {
+				margin-left: auto;
+			}
+			.menu-info {
+				padding: 0.35em 0.65em 0.5em;
+				margin-bottom: 0.25em;
+				border-bottom: 1px solid var(--line);
+				color: var(--muted);
+				font-size: 0.82em;
+				line-height: 1.4;
+			}
 			.brief-btn {
 				flex-shrink: 0;
 			}
@@ -992,10 +1118,7 @@ import { Font } from 'astro:assets';
 				.todo-btn .todo-label {
 					display: none;
 				}
-				.tabs-row {
-					gap: 0.15em;
-				}
-				.tabs-row .brief-btn {
+				.pane-head .brief-btn {
 					padding-inline: 0.3em;
 				}
 				.todo-count {
@@ -1076,32 +1199,11 @@ import { Font } from 'astro:assets';
 			.quick-check details.todo {
 				border-left-color: var(--claude);
 			}
-			.model-chip {
-				flex-shrink: 0;
-				white-space: nowrap;
-				color: var(--muted);
-				font-size: 0.8em;
-				text-transform: capitalize;
-				cursor: help;
-			}
 			.claude,
 			.preview-pane {
 				container-type: inline-size;
 			}
-			/* Header buttons show their words when there is room, and only an icon when there isn't. */
-			button.labelled svg {
-				display: none;
-			}
 			@container (max-width: 520px) {
-				.pane-head button.labelled svg {
-					display: block;
-				}
-				.pane-head button.labelled span {
-					display: none;
-				}
-				.pane-head button.labelled {
-					padding: 0.35em;
-				}
 				.pane-head {
 					gap: 0.25em;
 				}
@@ -1122,12 +1224,6 @@ import { Font } from 'astro:assets';
 					font-size: 0.78rem;
 					line-height: 1.2;
 					display: inline-block;
-				}
-			}
-			/* A narrow panel keeps the tabs, To do and Brief; each tab's tooltip still names its model. */
-			@container (max-width: 680px) {
-				.tabs-row .model-chip {
-					display: none;
 				}
 			}
 			.brief-note {
