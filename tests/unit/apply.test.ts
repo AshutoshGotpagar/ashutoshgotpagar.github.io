@@ -17,7 +17,7 @@ const schema = new Schema({
 		hardbreak: { inline: true, group: 'inline' },
 		text: { group: 'inline' },
 	},
-	marks: { strong: {} },
+	marks: { strong: {}, inlineCode: {} },
 });
 
 const n = schema.nodes;
@@ -88,6 +88,34 @@ describe('findQuote', () => {
 		const hit = findQuote(d, 'Switching should be quick and easy.\nI should see which accounts are available.');
 		expect(hit).not.toBeNull();
 		expect(d.textBetween(hit!.from, hit!.to, '|')).toBe('Switching should be quick and easy.|I should see which accounts are available.');
+	});
+	test('keeps code and unpaired underscores (ASH-69)', () => {
+		// The editor holds a code span as plain text with an inline code mark.
+		const code = schema.text('chrome-youtube.com__-<Profile>', [schema.marks.inlineCode.create()]);
+		const d = doc(
+			ul(li(n.paragraph.create(null, [schema.text('Each account is its own app window, with class '), code, schema.text('.')]))),
+			p('Keep snake__case and __init__ as they are.'),
+		);
+		for (const q of [
+			'Each account is its own app window, with class chrome-youtube.com__-<Profile>.',
+			'- Each account is its own app window, with class `chrome-youtube.com__-<Profile>`.',
+			'with class `chrome-youtube.com__-<Profile>`',
+			'Keep snake__case and __init__ as they are.',
+		]) {
+			expect(findQuote(d, q)).not.toBeNull();
+		}
+		expect(normQuote('a `x__y` and __bold__ and **b** and ~~s~~')).toBe('a x__y and bold and b and s');
+		expect(normQuote('``a `b` c``')).toBe('a `b` c');
+	});
+	test('drops backslash escapes the Markdown file has (ASH-69)', () => {
+		const d = doc(p('1. Switching should be quick and easy.'), p('[TODO: cut this down] and a*b'));
+		expect(findQuote(d, '1\\. Switching should be quick')).not.toBeNull();
+		expect(findQuote(d, '\\[TODO: cut this down\\] and a\\*b')).not.toBeNull();
+		// Inside code a backslash is literal.
+		expect(normQuote('`a\\.b`')).toBe('a\\.b');
+	});
+	test('falls back to the quote as written when the post has the syntax literally', () => {
+		expect(findQuote(doc(p('Use ** for bold, like **this**.')), 'Use ** for bold, like **this**.')).not.toBeNull();
 	});
 	test('ignores case as a fallback, and fails cleanly', () => {
 		expect(findQuote(youtube(), 'switching SHOULD be quick')).not.toBeNull();
