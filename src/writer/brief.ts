@@ -1,11 +1,13 @@
 // The brief: short notes about one post that every assistant reads instead of the whole
 // conversation (.writer/briefs/<slug>.md), and the profile: facts about the author and his
 // setup shared by all posts (.writer/profile.md). Both are plain Markdown he can edit: a
-// "## Section" heading per section and a "- " bullet per item.
+// "## Section" heading per section and a "- " bullet per item. To do items may also be written
+// as "- [ ] item"; one ticked as "- [x] item" is done, and is dropped (decision 0015).
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export const BRIEF_SECTIONS = ['Facts', 'Angle', 'Decisions', 'Open questions', 'Sources', 'Rejected'] as const;
+export const TODO = 'To do';
+export const BRIEF_SECTIONS = ['Facts', 'Angle', 'Decisions', 'Open questions', TODO, 'Sources', 'Rejected'] as const;
 /** Sections Claude maintains. Rejected is kept by the app: what he dismissed. */
 export const CLAUDE_BRIEF_SECTIONS = BRIEF_SECTIONS.filter((s) => s !== 'Rejected');
 export const PROFILE_SECTIONS = ['About him', 'Setup', 'Preferences'] as const;
@@ -17,6 +19,7 @@ const HINTS: Record<string, string> = {
 	Angle: 'Who the post is for, its point, its tone.',
 	Decisions: 'Structure and choices agreed.',
 	'Open questions': "What's still unknown.",
+	[TODO]: 'Work agreed for later: changes to make, visuals to add, things to check. Remove an item, or write [x], when it is done.',
 	Sources: 'Files and pages read, and what each gave.',
 	Rejected: 'Suggestions he dismissed, so they are not made again.',
 	'About him': 'Who he is and what he works on.',
@@ -37,7 +40,12 @@ export function parseNotes(md: string, sections: readonly string[]): Notes {
 			continue;
 		}
 		if (!current || !line.trim() || /^#\s/.test(line) || /^_.*_$/.test(line.trim())) continue;
-		const item = line.replace(/^\s*[-*+]\s+/, '').trim();
+		let item = line.replace(/^\s*[-*+]\s+/, '').trim();
+		const box = /^\[([ xX])\]\s*/.exec(item);
+		if (box) {
+			if (box[1] !== ' ' && current === TODO) continue; // ticked off: done
+			item = item.slice(box[0].length);
+		}
 		if (item) notes.get(current)!.push(item);
 	}
 	return notes;
@@ -50,7 +58,8 @@ export function formatNotes(title: string, notes: Notes, forPrompt = false): str
 		if (forPrompt && !items.length) continue;
 		out.push('', `## ${section}`);
 		if (!forPrompt && HINTS[section]) out.push(`_${HINTS[section]}_`);
-		for (const item of items) out.push(`- ${item}`);
+		// In the editable text, To do items get a box he can tick with [x].
+		for (const item of items) out.push(`- ${!forPrompt && section === TODO ? '[ ] ' : ''}${item}`);
 	}
 	return `${out.join('\n')}\n`;
 }

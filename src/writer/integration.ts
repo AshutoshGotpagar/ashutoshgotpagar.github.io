@@ -201,10 +201,20 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, { ok: true });
 
 		case 'POST /ai/card': {
-			const { id, status, reject } = JSON.parse((await readBody(req)).toString('utf8'));
+			const { id, status, reject, later } = JSON.parse((await readBody(req)).toString('utf8'));
 			if (!['open', 'applied', 'dismissed'].includes(status)) throw new HttpError(400, 'Bad status.');
-			await ai.setCard(slug(), mode(), String(id), status as CardStatus, reject === true);
+			await ai.setCard(slug(), mode(), String(id), status as CardStatus, { reject: reject === true, later: later === true });
 			return send(res, 200, { ok: true });
+		}
+
+		// The post's To do list, from its brief (decision 0015): read it, add items, tick them off.
+		case 'GET /ai/todo':
+			return send(res, 200, { items: await ai.todo(slug()) });
+
+		case 'POST /ai/todo': {
+			const { add, remove } = JSON.parse((await readBody(req)).toString('utf8'));
+			const list = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((x) => x.trim()) : []);
+			return send(res, 200, { items: await ai.changeTodo(slug(), list(add), list(remove)) });
 		}
 
 		// New chat: the tab's conversation is archived (never deleted) and it starts fresh.

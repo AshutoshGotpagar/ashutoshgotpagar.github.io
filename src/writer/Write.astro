@@ -105,6 +105,7 @@ import { Font } from 'astro:assets';
 				<div class="tabs-row">
 					<div id="claude-tabs" class="tabs" role="tablist" aria-label="What Claude helps with"></div>
 					<span id="claude-model" class="model-chip"></span>
+					<button id="claude-todo" class="small quiet brief-btn todo-btn" title="To do: work for this post that isn't done yet" aria-label="To do"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"></path></svg><span class="todo-label">To do</span><span id="claude-todo-count" class="todo-count" hidden></span></button>
 					<button id="claude-brief" class="small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
 				</div>
 				<div id="claude-search" class="search-row" hidden>
@@ -145,6 +146,21 @@ import { Font } from 'astro:assets';
 						<button id="claude-archive-close" type="button" class="small quiet">Close</button>
 					</div>
 					<div id="claude-archive-body" class="archive-body"></div>
+				</div>
+
+				<div id="claude-todo-panel" class="overlay" hidden>
+					<div class="overlay-head">
+						<strong>To do</strong>
+						<span class="spacer"></span>
+						<button id="claude-todo-edit" type="button" class="small quiet" title="Open the brief, where To do is one section">Edit in brief</button>
+						<button id="claude-todo-close" type="button" class="small quiet">Close</button>
+					</div>
+					<p class="overlay-hint">Work for this post that isn't done yet, shared by every tab. Claude adds what you put off and what only you can do, like a GIF to record. Tick items off as you go.</p>
+					<ul id="claude-todo-list" class="todo-list"></ul>
+					<form id="claude-todo-add" class="todo-add">
+						<input id="claude-todo-input" type="text" placeholder="Add a to-do" aria-label="Add a to-do" autocomplete="off" />
+						<button type="submit" class="small">Add</button>
+					</form>
 				</div>
 
 				<div class="composer">
@@ -964,6 +980,102 @@ import { Font } from 'astro:assets';
 			.brief-btn {
 				flex-shrink: 0;
 			}
+			.todo-btn svg {
+				display: none;
+				vertical-align: -3px;
+			}
+			/* A narrow panel shows To do as a checklist icon and its count, so every tab still fits. */
+			@container (max-width: 520px) {
+				.todo-btn svg {
+					display: inline-block;
+				}
+				.todo-btn .todo-label {
+					display: none;
+				}
+				.tabs-row {
+					gap: 0.15em;
+				}
+				.tabs-row .brief-btn {
+					padding-inline: 0.3em;
+				}
+				.todo-count {
+					margin-left: 0.2em;
+				}
+			}
+			.todo-count {
+				display: inline-block;
+				min-width: 1.5em;
+				margin-left: 0.35em;
+				padding: 0 0.4em;
+				border-radius: 999px;
+				background: var(--claude-soft);
+				color: var(--claude);
+				font-size: 0.85em;
+				font-weight: 700;
+				line-height: 1.5;
+				text-align: center;
+			}
+			.todo-count[hidden] {
+				display: none;
+			}
+			.todo-list {
+				flex: 1;
+				overflow-y: auto;
+				list-style: none;
+				margin: 0;
+				padding: 0.6em 1em;
+				display: flex;
+				flex-direction: column;
+				gap: 0.15em;
+			}
+			.todo-list li {
+				display: flex;
+				align-items: flex-start;
+				gap: 0.6em;
+				padding: 0.4em 0.2em;
+				border-bottom: 1px solid var(--line);
+				line-height: 1.45;
+			}
+			.todo-list li.empty {
+				border: 0;
+				color: var(--muted);
+			}
+			.todo-list input[type='checkbox'] {
+				margin-top: 0.25em;
+				flex-shrink: 0;
+				accent-color: var(--claude);
+				cursor: pointer;
+			}
+			.todo-list label {
+				flex: 1;
+				cursor: pointer;
+			}
+			.todo-list li.done label {
+				text-decoration: line-through;
+				color: var(--muted);
+			}
+			.todo-add {
+				display: flex;
+				gap: 0.5em;
+				padding: 0.6em 1em 1em;
+				border-top: 1px solid var(--line);
+			}
+			.todo-add input {
+				flex: 1;
+				min-width: 0;
+				padding: 0.45em 0.6em;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--surface);
+				color: var(--text);
+				font: inherit;
+			}
+			.quick-check details + details {
+				margin-top: 0.4em;
+			}
+			.quick-check details.todo {
+				border-left-color: var(--claude);
+			}
 			.model-chip {
 				flex-shrink: 0;
 				white-space: nowrap;
@@ -1012,8 +1124,8 @@ import { Font } from 'astro:assets';
 					display: inline-block;
 				}
 			}
-			/* A narrow panel keeps the tabs; each tab's tooltip still names its model. */
-			@container (max-width: 520px) {
+			/* A narrow panel keeps the tabs, To do and Brief; each tab's tooltip still names its model. */
+			@container (max-width: 680px) {
 				.tabs-row .model-chip {
 					display: none;
 				}
@@ -1493,6 +1605,9 @@ import { Font } from 'astro:assets';
 				text-decoration: underline;
 				text-underline-offset: 2px;
 				cursor: pointer;
+			}
+			.card-never + .card-never {
+				margin-left: 0.8em;
 			}
 			.card-never:hover {
 				color: var(--text);

@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
-import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, formatNotes } from './brief';
+import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, TODO, formatNotes } from './brief';
 import { pageProfile } from './check';
 import { HttpError, type Posts } from './posts';
 
@@ -34,7 +34,8 @@ export type DisplayItem =
 	/** `text` is what the panel shows (a chip's label); `message` is what was sent, when it differs. */
 	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot }
 	| { kind: 'assistant'; text: string }
-	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean }
+	/** rejected: "Don't suggest again" put it under Rejected; later: "Save for later" put it under To do. */
+	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean; later?: boolean }
 	| { kind: 'note'; text: string }
 	/** The conversation before this point was summarized; Claude carries on from the summary. */
 	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' }
@@ -214,7 +215,10 @@ export function chatRules(a: Agent) {
 		);
 	}
 	parts.push(
-		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, Sources, and Rejected (suggestions he asked never to see again; don't make them).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away, before you write your reply: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
+		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, To do (work agreed for later), Sources, and Rejected (suggestions he asked never to see again; don't make them).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away, before you write your reply: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
+		a.tools.includes('update_brief')
+			? `To do is his list of work for this post that isn't done yet. Add an item when he agrees to something but puts it off ("later", "not now", "I'll do that after"), or when the work is his alone, such as recording a GIF, taking a screenshot or checking a fact on his machine. Write each as a short action he can tick off, saying where in the post when it matters ("Add a GIF of the account switcher under ## How it works"). Don't add every point of your feedback, only what he took up, and don't add what a card on screen already covers. When the post now does what an item asks, or he says it's done or dropped, remove it.`
+			: `To do is his list of work for this post that isn't done yet. When the post now does what an item asks, say so in one line, so he can tick it off.`,
 	);
 	if (a.profile) {
 		parts.push(
@@ -531,14 +535,20 @@ export class Assistant {
 		await this.notes.removeBrief(slug);
 	}
 
-	/** reject: he chose "Don't suggest again", so it goes under Rejected in the brief for every tab. */
-	async setCard(slug: string, mode: string, id: string, status: CardStatus, reject = false) {
+	/**
+	 * reject: he chose "Don't suggest again", so it goes under Rejected in the brief for every tab.
+	 * later: he chose "Save for later", so it goes under To do (decision 0015).
+	 */
+	async setCard(slug: string, mode: string, id: string, status: CardStatus, how: { reject?: boolean; later?: boolean } = {}) {
 		const thread = await this.thread(slug, mode);
 		const card = thread.display.find((d) => d.kind === 'card' && d.id === id);
 		if (!card || card.kind !== 'card') throw new HttpError(404, 'No such card.');
 		card.status = status;
-		const newlyRejected = reject && status === 'dismissed' && !card.rejected;
+		const set = status === 'dismissed' && !card.rejected && !card.later;
+		const newlyRejected = set && how.reject === true;
+		const newlyLater = set && !newlyRejected && how.later === true;
 		if (newlyRejected) card.rejected = true;
+		if (newlyLater) card.later = true;
 		await this.save(slug, mode, thread);
 		// A plain Dismiss is reported to this conversation only; it doesn't rule the idea out.
 		if (newlyRejected) {
@@ -548,6 +558,18 @@ export class Assistant {
 			const item = `${card.tool}${what ? ` on "${short(String(what), 70)}"` : ''}${proposal ? `: ${short(String(proposal), 90) || '(remove)'}` : String(x.replacement) === '' ? ': (remove)' : ''}`;
 			await this.notes.change('brief', slug, 'Rejected', [item], []);
 		}
+		if (newlyLater) await this.notes.change('brief', slug, TODO, [todoItem(card.tool, card.input)], []);
+	}
+
+	/** The post's To do list (decision 0015). */
+	async todo(slug: string) {
+		return (await this.notes.brief(slug)).get(TODO) ?? [];
+	}
+
+	/** He added or ticked off To do items in the panel. Returns the list. */
+	async changeTodo(slug: string, add: string[], remove: string[]) {
+		await this.notes.change('brief', slug, TODO, add, remove);
+		return this.todo(slug);
 	}
 
 	// ----- archive -----
@@ -987,7 +1009,9 @@ export class Assistant {
 					: d.status === 'dismissed'
 						? d.rejected
 							? 'dismissed, and asked never to see again,'
-							: 'dismissed for now (not ruled out; offer it again only if he asks)'
+							: d.later
+								? 'dismissed for now and saved under To do in the brief'
+								: 'dismissed for now (not ruled out; offer it again only if he asks)'
 						: d.status;
 			changes.push(`- ${did} your ${d.tool} card${what ? ` on "${String(what).slice(0, 80)}"` : ''}`);
 			thread.reported[d.id] = d.status;
@@ -1031,6 +1055,25 @@ export class Assistant {
 			);
 		parts.push(input.message);
 		return parts.join('\n\n');
+	}
+}
+
+/** A card set aside with "Save for later", as one To do item: the action, then where. */
+export function todoItem(tool: string, x: Record<string, any>) {
+	const at = (q: unknown) => (q ? ` (at "${short(String(q), 60)}")` : '');
+	switch (tool) {
+		case 'comment':
+			return `${short(String(x.note ?? ''), 160)}${at(x.quote)}`;
+		case 'suggest_edit':
+			return String(x.replacement ?? '') === ''
+				? `Remove "${short(String(x.quote ?? ''), 80)}"${x.reason ? `: ${short(String(x.reason), 100)}` : ''}`
+				: `Change "${short(String(x.quote ?? ''), 60)}" to "${short(String(x.replacement), 100)}"${x.reason ? `: ${short(String(x.reason), 80)}` : ''}`;
+		case 'insert_text':
+			return `Add: ${short(String(x.markdown ?? ''), 140)}${x.after ? ` (after "${short(String(x.after), 50)}")` : ' (at the end)'}`;
+		case 'set_field':
+			return `Pick a new ${x.field === 'description' ? 'description' : 'title'}: ${short((Array.isArray(x.options) ? x.options : []).join(' / '), 140)}`;
+		default:
+			return short(JSON.stringify(x), 160);
 	}
 }
 
