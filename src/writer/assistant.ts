@@ -75,7 +75,13 @@ export function createAssistant(host: Host) {
 	let mode = 'chat';
 	let agentList: AgentInfo[] = [];
 	const tabsEl = $('claude-tabs');
-	const modelEl = $('claude-model');
+	const startersEl = $('claude-starters');
+	/** Where long chats are compacted: the meter is full there. From /ai/status. */
+	let compactAt = 50_000;
+	/** Tabs where a reply finished while he was looking at another tab. */
+	const unseen = new Set<string>();
+	let wasBusy: Record<string, boolean> = {};
+	let pollTimer = 0;
 	const modeKey = (slug: string) => `writer.claude-tab.${slug}`;
 	const currentKey = () => (host.slug() ? `${host.slug()}:${mode}` : null);
 	const qs = (k: string) => {
@@ -328,11 +334,14 @@ export function createAssistant(host: Host) {
 			...(m.profile ? [`· ${part('About you', m.profile)}`] : []),
 			`· ${part(m.post.body ? 'Post' : 'Title and description', m.post)}`,
 			...(billing === 'plan' ? ['Counted against your Claude plan.'] : []),
-			...(m.fresh ? [] : ['Long chats are compacted automatically; Compact does it now.']),
+			...(billing === 'api' && total > 0 ? [`This chat has cost about $${total.toFixed(2)}.`] : []),
+			...(m.fresh ? [] : [`Long chats are compacted automatically at ${tokens(compactAt)}; Compact in the ⋯ menu does it now.`]),
+			...(info() ? [`${info()!.label} tab: Claude ${info()!.model}, ${info()!.effort} effort.`] : []),
 		];
 		costEl.title = lines.join('\n');
 	}
 	costEl.addEventListener('mouseenter', meter);
+	costEl.addEventListener('focus', meter);
 
 	// ----- search in the chat (Ctrl+F in the panel) -----
 
@@ -428,6 +437,7 @@ export function createAssistant(host: Host) {
 			const body = await res.json();
 			ready = !!body.ready;
 			billing = body.billing ?? billing;
+			if (body.compactAt) compactAt = body.compactAt;
 			if (!ready) showSetup(body.message ?? 'Claude is not available.');
 			setUsage(total, context);
 		} catch {
@@ -567,14 +577,71 @@ export function createAssistant(host: Host) {
 				if (a.label.includes(' ')) b.dataset.short = a.label.split(' ')[0];
 				b.title = `${a.intro} (${a.model}, ${a.effort} effort)`;
 				b.setAttribute('aria-selected', String(a.id === mode));
+				b.tabIndex = a.id === mode ? 0 : -1;
 				b.addEventListener('click', () => switchMode(a.id));
 				return b;
 			}),
 		);
 		const a = info();
-		modelEl.textContent = a ? `${a.model} · ${a.effort}` : '';
-		modelEl.title = a ? `This tab uses Claude ${a.model} at ${a.effort} effort. Change it in .env (WRITER_MODEL_${a.id.toUpperCase()}, WRITER_EFFORT_${a.id.toUpperCase()}).` : '';
+		$('claude-menu-info').textContent = a ? `${a.label} tab · Claude ${a.model}, ${a.effort} effort` : '';
+		$('claude-menu-info').title = a ? `Change it in .env: WRITER_MODEL_${a.id.toUpperCase()}, WRITER_EFFORT_${a.id.toUpperCase()}.` : '';
 		renderIntro();
+		renderStarters();
+		paintTabs();
+	}
+
+	// Tabs act like a tablist: arrow keys move between them, Home and End go to the ends.
+	tabsEl.addEventListener('keydown', (e) => {
+		const tabs = [...tabsEl.querySelectorAll<HTMLButtonElement>('button[role=tab]')];
+		const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+		if (at < 0) return;
+		const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+		if (to === undefined) return;
+		e.preventDefault();
+		const next = tabs[(to + tabs.length) % tabs.length];
+		switchMode(next.dataset.mode!);
+		// The tabs are drawn again on a switch: keep focus on the one now selected.
+		tabsEl.querySelector<HTMLButtonElement>(`button[data-mode="${next.dataset.mode}"]`)?.focus();
+	});
+
+	/** The current tab's own starters, as one quiet row above the box once the tab has a conversation. */
+	function renderStarters() {
+		const a = info();
+		const list = a?.starters ?? [];
+		startersEl.replaceChildren(
+			...list.map((st) => {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.textContent = st.label;
+				b.disabled = busy || !host.slug();
+				b.addEventListener('click', () => send(st.message, st.label));
+				return b;
+			}),
+		);
+		startersEl.hidden = !list.length || !items.length;
+	}
+
+	/** Tab badges: open suggestions as a count, a dot for a reply he hasn't seen. */
+	let tabState: Record<string, { messages: number; open: number; busy: boolean }> = {};
+	/** The open tab's count comes from what's on screen, so it follows Apply and Dismiss at once. */
+	function countHere() {
+		const open = items.filter((it) => it.kind === 'card' && it.status === 'open').length;
+		tabState[mode] = { messages: items.filter((it) => it.kind === 'user').length, busy: tabState[mode]?.busy ?? false, open };
+		paintTabs();
+	}
+	function paintTabs() {
+		for (const b of tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
+			const m = b.dataset.mode!;
+			const s = tabState[m];
+			b.classList.toggle('has', !!s?.messages);
+			b.classList.toggle('answering', !!s?.busy && m !== mode);
+			b.classList.toggle('unseen', unseen.has(m) && m !== mode);
+			if (s?.open) b.dataset.count = String(s.open);
+			else delete b.dataset.count;
+			const extra = [s?.open ? `${s.open} open suggestion${s.open === 1 ? '' : 's'}` : '', unseen.has(m) && m !== mode ? 'a new reply' : ''].filter(Boolean);
+			const a = agentList.find((x) => x.id === m);
+			if (a) b.title = `${a.intro} (${a.model}, ${a.effort} effort)${extra.length ? `. ${extra.join(', ')}.` : ''}`;
+		}
 	}
 
 	async function refreshTabs() {
@@ -584,11 +651,16 @@ export function createAssistant(host: Host) {
 			.then((r) => r.json())
 			.catch(() => ({}));
 		if (host.slug() !== slug) return;
-		for (const b of tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
-			const s = state[b.dataset.mode!];
-			b.classList.toggle('has', !!s?.messages);
-			b.classList.toggle('answering', !!s?.busy && b.dataset.mode !== mode);
+		// A tab that was answering and now isn't, while he looks elsewhere, has a reply he hasn't seen.
+		for (const [m, s] of Object.entries(state as typeof tabState)) {
+			if (wasBusy[m] && !s.busy && m !== mode) unseen.add(m);
 		}
+		wasBusy = Object.fromEntries(Object.entries(state as typeof tabState).map(([m, s]) => [m, s.busy]));
+		tabState = state;
+		paintTabs();
+		// Keep watching while another tab is still answering.
+		clearTimeout(pollTimer);
+		if (Object.entries(tabState).some(([m, s]) => s.busy && m !== mode)) pollTimer = window.setTimeout(refreshTabs, 2500);
 	}
 
 	/** Shows another tab's conversation. A reply running in the old tab carries on. */
@@ -598,6 +670,7 @@ export function createAssistant(host: Host) {
 		following = null;
 		setBusy(false);
 		mode = next;
+		unseen.delete(mode);
 		const slug = host.slug();
 		if (slug) localStorage.setItem(modeKey(slug), mode);
 		stick = true;
@@ -648,14 +721,29 @@ export function createAssistant(host: Host) {
 	function setUsage(cost: number, ctx: number) {
 		total = cost;
 		context = ctx;
-		const parts: string[] = [];
-		if (context > 0) parts.push(`Context ${tokens(context)}`);
-		if (billing === 'api' && total > 0) parts.push(`≈ $${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}`);
-		costEl.textContent = parts.join(' · ') || (billing === 'plan' ? 'Uses your Claude plan' : '');
-		costEl.title = context
-			? `Each new message re-reads about ${tokens(context)} tokens of this conversation${billing === 'plan' ? ', counted against your Claude plan' : ''}. Long chats are compacted automatically; Compact does it now.`
-			: '';
+		const share = Math.min(1, context / compactAt);
+		const money = billing === 'api' && total > 0 ? `$${total < 0.01 ? total.toFixed(3) : total.toFixed(2)}` : '';
+		costEl.querySelector<HTMLElement>('.meter-label')!.textContent = [context > 0 ? tokens(context) : '', money].filter(Boolean).join(' · ');
+		costEl.querySelector<HTMLElement>('.meter-fill')!.style.width = `${Math.round(share * 100)}%`;
+		costEl.classList.toggle('high', share >= 0.8);
+		costEl.dataset.context = String(context);
+		costEl.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+		costEl.setAttribute('aria-valuetext', `${tokens(context)} tokens of ${tokens(compactAt)} before compacting`);
+		costEl.hidden = context <= 0 && !money;
+		costEl.title = usageSummary();
 		compactBtn.hidden = !items.some((it) => it.kind === 'user');
+	}
+
+	/** The meter's hover text without the breakdown: size, cost and model. */
+	function usageSummary() {
+		const a = info();
+		return [
+			`Context: about ${tokens(context)} tokens, re-read with each new message. At ${tokens(compactAt)} the chat is compacted automatically; Compact in the ⋯ menu does it now.`,
+			billing === 'api' && total > 0 ? `This chat has cost about $${total.toFixed(2)}.` : billing === 'plan' ? 'Counted against your Claude plan.' : '',
+			a ? `${a.label} tab: Claude ${a.model}, ${a.effort} effort.` : '',
+		]
+			.filter(Boolean)
+			.join('\n');
 	}
 
 	/** Re-renders the whole chat. Keeps his reading position unless he was at the bottom. */
@@ -669,6 +757,8 @@ export function createAssistant(host: Host) {
 		scheduleMarks();
 		if (busy) log.append(working);
 		intro.hidden = items.length > 0;
+		startersEl.hidden = !startersEl.childElementCount || !items.length;
+		countHere();
 		if (keep === null) scrollDown(true);
 		else log.scrollTop = keep;
 	}
@@ -941,6 +1031,7 @@ export function createAssistant(host: Host) {
 
 	function rerenderCard(card: Card) {
 		log.querySelector(`.card[data-id="${CSS.escape(card.id)}"]`)?.replaceWith(renderCard(card));
+		countHere();
 	}
 
 	async function setStatus(card: Card, status: CardStatus, how: { reject?: boolean; later?: boolean } = {}) {
@@ -1355,7 +1446,7 @@ export function createAssistant(host: Host) {
 		stopBtn.hidden = !on;
 		pane.classList.toggle('busy', on);
 		if (!on) working.remove();
-		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = on;
+		for (const b of startersEl.querySelectorAll<HTMLButtonElement>('button')) b.disabled = on;
 	}
 
 	form.addEventListener('submit', async (e) => {
@@ -1380,7 +1471,7 @@ export function createAssistant(host: Host) {
 		input.disabled = !open;
 		input.placeholder = open ? placeholder : 'Open or create a post to talk to Claude about it.';
 		sendBtn.disabled = !open;
-		for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) b.disabled = !open || busy;
+		for (const b of startersEl.querySelectorAll<HTMLButtonElement>('button')) b.disabled = !open || busy;
 	}
 	syncEnabled();
 	/** The message box grows with its text, up to the CSS max-height. */
@@ -1441,15 +1532,47 @@ export function createAssistant(host: Host) {
 		}
 	});
 
-	// A chip does one job, in the tab for that job: clicking it there or typing it there is the same.
-	for (const b of document.querySelectorAll<HTMLButtonElement>('#claude-actions button')) {
-		b.addEventListener('click', async () => {
-			const action = ACTIONS[b.dataset.action!];
-			if (action.mode !== mode) switchMode(action.mode);
-			await load();
-			send(action.message, b.textContent!.trim());
-		});
+	// ----- the ⋯ menu: New chat, Past chats, Compact, Search -----
+
+	const moreBtn = $<HTMLButtonElement>('claude-more');
+	const menuEl = $('claude-menu');
+	const menuItems = () => [...menuEl.querySelectorAll<HTMLButtonElement>('button[role=menuitem]')].filter((b) => !b.hidden);
+	function openMenu() {
+		const k = currentKey();
+		$<HTMLButtonElement>('claude-new').disabled = !k || busy || !items.length;
+		$<HTMLButtonElement>('claude-history').disabled = !k;
+		$<HTMLButtonElement>('claude-find').disabled = !items.length;
+		compactBtn.disabled = busy;
+		menuEl.hidden = false;
+		moreBtn.setAttribute('aria-expanded', 'true');
+		menuItems().find((b) => !b.disabled)?.focus();
 	}
+	function closeMenu(focusButton = false) {
+		if (menuEl.hidden) return;
+		menuEl.hidden = true;
+		moreBtn.setAttribute('aria-expanded', 'false');
+		if (focusButton) moreBtn.focus();
+	}
+	moreBtn.addEventListener('click', () => (menuEl.hidden ? openMenu() : closeMenu()));
+	// Choosing an item closes the menu; the item's own handler does the work.
+	menuEl.addEventListener('click', (e) => {
+		if ((e.target as HTMLElement).closest('button[role=menuitem]')) closeMenu();
+	});
+	menuEl.addEventListener('keydown', (e) => {
+		const list = menuItems().filter((b) => !b.disabled);
+		const at = list.indexOf(document.activeElement as HTMLButtonElement);
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			closeMenu(true);
+		} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+		} else if (e.key === 'Tab') closeMenu();
+	});
+	document.addEventListener('pointerdown', (e) => {
+		if (!menuEl.hidden && !(e.target as HTMLElement).closest('.menu-wrap')) closeMenu();
+	});
 
 	// ----- the brief, his profile, and past chats -----
 
@@ -1548,6 +1671,7 @@ export function createAssistant(host: Host) {
 	function showTodoCount() {
 		todoCount.textContent = String(todo.length);
 		todoCount.hidden = !todo.length;
+		$('claude-todo').setAttribute('aria-label', todo.length ? `To do, ${todo.length} item${todo.length === 1 ? '' : 's'}` : 'To do');
 		$('claude-todo').title = todo.length
 			? `To do: ${todo.length} thing${todo.length === 1 ? '' : 's'} for this post that ${todo.length === 1 ? "isn't" : "aren't"} done yet`
 			: "To do: work for this post that isn't done yet";
@@ -1780,6 +1904,11 @@ export function createAssistant(host: Host) {
 			stick = true;
 			syncEnabled();
 			closeOverlays();
+			closeMenu();
+			unseen.clear();
+			wasBusy = {};
+			tabState = {};
+			clearTimeout(pollTimer);
 			const slug = host.slug();
 			mode = (slug && localStorage.getItem(modeKey(slug))) || 'chat';
 			knownPosts = undefined;
@@ -1800,15 +1929,6 @@ export function createAssistant(host: Host) {
 }
 
 /** The chips under the chat: each one's tab, and the message it sends there. */
-const ACTIONS: Record<string, { mode: string; message: string }> = {
-	interview: { mode: 'interview', message: 'Interview me about this post.' },
-	outline: { mode: 'outline', message: 'Suggest an outline for this post.' },
-	draft: { mode: 'draft', message: 'Draft the next section that needs writing.' },
-	review: { mode: 'review', message: 'Review this draft.' },
-	title: { mode: 'publish', message: 'Suggest titles and a description for this post.' },
-	publish: { mode: 'publish', message: 'Is this ready to publish?' },
-};
-
 /** Inline Markdown as the plain text a reader sees; line breaks and list markers stay. */
 function plainMarkdown(s: string) {
 	return s

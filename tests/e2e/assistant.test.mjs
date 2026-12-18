@@ -53,6 +53,10 @@ const waitFor = async (expr, label, ms = 8000) => {
 	throw new Error(`timed out waiting for: ${label}\n${JSON.stringify(state)}\npage errors: ${JSON.stringify(errors)}`);
 };
 const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+const key = async (k, code, modifiers, vk) => {
+	await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, modifiers, windowsVirtualKeyCode: vk });
+	await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, modifiers, windowsVirtualKeyCode: vk });
+};
 const clickText = (sel, text) =>
 	js(`[...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.textContent.trim() === ${JSON.stringify(text)}).click()`);
 const editorText = () => js(`document.querySelector('#editor .ProseMirror').innerText`);
@@ -82,8 +86,9 @@ ok(await js(`document.body.dataset.pane === 'claude' && !document.getElementById
 ok(await js(`document.getElementById('claude-setup').hidden`), 'no "not connected" notice when the API answers');
 await shot('c1-intro');
 
-// 2. Review → cards
-await clickText('#claude-actions button', 'Review draft');
+// 2. Review → cards (each tab's starters are in its empty state)
+await tab('Review');
+await clickText('#claude-intro .starters button', 'Review draft');
 await waitFor(`document.querySelectorAll('#claude-log .card').length === 2`, 'two review cards');
 await busyDone();
 ok((await js(`document.querySelector('#claude-log .msg.user').textContent`)) === 'Review draft', 'chip shows as a short user message');
@@ -120,7 +125,8 @@ await busyDone();
 ok(true, 'an unchanged post is not sent again');
 
 // 6. Title options
-await clickText('#claude-actions button', 'Title & description');
+await tab('Publish check');
+await clickText('#claude-intro .starters button', 'Title & description');
 await waitFor(`!!document.querySelector('#claude-log .card.set_field')`, 'title card');
 await busyDone();
 await js(`[...document.querySelectorAll('#claude-log .card.set_field .option')][0].click()`);
@@ -129,7 +135,8 @@ ok((await js(`document.getElementById('title').value`)) === 'Moving my site to A
 ok(readFileSync(POST, 'utf8').includes('title: "Moving my site to Astro in a weekend"') || readFileSync(POST, 'utf8').includes('title: Moving my site to Astro in a weekend'), 'the new title is saved');
 
 // 7. Outline → insert
-await clickText('#claude-actions button', 'Outline');
+await tab('Outline');
+await clickText('#claude-intro .starters button', 'Suggest an outline');
 await waitFor(`!!document.querySelector('#claude-log .card.insert_text')`, 'insert card');
 await busyDone();
 await shot('c3-cards');
@@ -176,13 +183,14 @@ ok(await js(`document.querySelector('#claude-log .card.set_field').classList.con
 await tab('Review');
 await waitFor(`document.querySelectorAll('#claude-log .card').length === 2`, 'review cards');
 ok(await js(`document.querySelector('#claude-log .card.suggest_edit').classList.contains('applied')`), 'the Review tab kept its cards and their states');
-ok(/^Context \d+(k)? · ≈ \$/.test(await js(`document.getElementById('claude-cost').textContent`)), `context and cost shown (${await js(`document.getElementById('claude-cost').textContent`)})`);
+const meterLabel = () => js(`document.querySelector('#claude-cost .meter-label').textContent`);
+ok(/^\d+(k)? · \$/.test(await meterLabel()) && (await js(`parseFloat(document.querySelector('#claude-cost .meter-fill').style.width) > 0`)), `the context meter shows the size, cost and a filling bar (${await meterLabel()})`);
 await shot('c6-reloaded');
 
 // 10. Compact on request, like /compact: a divider with the summary, a smaller context, and the next
 //     message starts from the summary in a fresh history.
-const header = () => js(`document.getElementById('claude-cost').textContent`);
-const ctxOf = (t) => { const m = /Context (\d+)(k?)/.exec(t); return m ? Number(m[1]) * (m[2] ? 1000 : 1) : 0; };
+const header = () => js(`document.getElementById('claude-cost').dataset.context`);
+const ctxOf = (t) => Number(t) || 0;
 // A long message first, so there is something to compact in this tab.
 await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'Some notes: ' + 'the old build took ages. '.repeat(700); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
 await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'long message sent');
@@ -343,7 +351,7 @@ const sentTo = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) =
 await tab('Interview');
 await sleep(500);
 ok(await js(`document.querySelector('#claude-tabs [aria-selected=true]').textContent === 'Interview' && !document.getElementById('claude-intro').hidden`), 'the Interview tab opens empty, with its intro');
-ok(await js(`document.getElementById('claude-model').textContent.toLowerCase() === 'sonnet · low'`), 'the header shows the tab\'s model and effort (Sonnet, low)');
+ok(await js(`document.getElementById('claude-menu-info').textContent === 'Interview tab · Claude Sonnet, low effort'`), 'the ⋯ menu names the tab\'s model and effort (Sonnet, low)');
 await js(`[...document.querySelectorAll('#claude-intro .starters button')].find(b => b.textContent === 'Interview me').click()`);
 await waitFor(`document.querySelectorAll('#claude-log .brief-note').length >= 2`, 'brief notes in the chat');
 await busyDone();
@@ -366,7 +374,7 @@ ok(await js(`document.querySelector('#claude-tabs button[data-mode=interview]').
 // Review: Opus at high effort, cards only.
 await tab('Review');
 await sleep(800);
-ok(await js(`document.getElementById('claude-model').textContent.toLowerCase() === 'opus · high'`), 'Review shows Opus, high');
+ok(await js(`document.getElementById('claude-menu-info').textContent === 'Review tab · Claude Opus, high effort'`), 'Review shows Opus, high');
 // The brief, by hand.
 await click('#claude-brief');
 await waitFor(`!document.getElementById('claude-notes').hidden && document.getElementById('claude-notes-text').value.includes('one weekend')`, 'brief editor');
@@ -435,7 +443,8 @@ await tab('Publish check');
 await waitFor(`!!document.querySelector('#claude-check details.todo')`, 'To do in Publish check');
 ok((await js(`document.querySelector('#claude-check details.todo summary').textContent`)) === 'To do: 1 item left', 'Publish check lists what To do still holds');
 await shot('c17-publish-todo');
-ok(await js(`(() => { const t = document.getElementById('claude-tabs'); return t.scrollWidth <= t.clientWidth + 1; })()`), 'every tab still fits beside To do and Brief, without scrolling');
+const tabsOver = await js(`(() => { const t = document.getElementById('claude-tabs'); return t.scrollWidth - t.clientWidth; })()`);
+ok(tabsOver <= 1, `every tab still fits beside To do and Brief, without scrolling (${tabsOver}px over)`);
 await js(`[...document.querySelectorAll('#claude-check details.todo button')].find(b => b.textContent === 'Done').click()`);
 await waitFor(`!document.querySelector('#claude-check details.todo') && document.getElementById('claude-todo-count').hidden`, 'all done');
 for (let t = 0; t < 30 && todoSection() !== ''; t++) await sleep(100);
@@ -548,7 +557,7 @@ ok(summary === 'Quick check: 3 things to fix', `the quick check finds the escape
 ok(await js(`document.getElementById('claude-check') && (() => { const tabs = document.querySelector('#claude-tabs [aria-selected=true]').dataset.mode; return tabs === 'review'; })()`), 'it shows in the Review tab');
 await js(`document.querySelector('#claude-check summary').click()`);
 await shot('c16-quick-check');
-await clickText('#claude-actions button', 'Review draft');
+await clickText('#claude-starters button', 'Review draft');
 await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'review sent');
 await busyDone();
 const reviewSent = JSON.stringify(
@@ -557,6 +566,44 @@ const reviewSent = JSON.stringify(
 ok(reviewSent.includes('<quick_check>') && reviewSent.includes('escaped number'), 'its findings go to Claude so it does not repeat them');
 await tab('Chat');
 ok(await js(`document.getElementById('claude-check').hidden`), 'the Chat tab has no quick check');
+
+// 21. The calmer header and starters (ASH-63).
+ok(await js(`!document.getElementById('claude-actions') && !document.querySelector('.pane-head > #claude-new, .pane-head > #claude-history, .pane-head > #claude-find, .pane-head > #claude-compact')`), 'the chip row and the header buttons are gone');
+ok(await js(`document.getElementById('claude-starters').hidden`), 'Chat has no starters, so no starter row');
+await js(`document.getElementById('claude-more').click()`);
+await sleep(150);
+ok(await js(`!document.getElementById('claude-menu').hidden && document.activeElement?.id === 'claude-new' && document.getElementById('claude-more').getAttribute('aria-expanded') === 'true'`), 'the ⋯ menu opens with focus on New chat');
+ok((await js(`[...document.querySelectorAll('#claude-menu [role=menuitem]')].filter(b => !b.hidden).map(b => b.textContent.split(' ')[0]).join()`)) === 'New,Past,Compact,Search', 'it holds New chat, Past chats, Compact and Search');
+await shot('c18-menu');
+await key('ArrowDown', 'ArrowDown', 0, 40);
+ok(await js(`document.activeElement?.id === 'claude-history'`), 'arrow keys move through the menu');
+await key('Escape', 'Escape', 0, 27);
+await sleep(100);
+ok(await js(`document.getElementById('claude-menu').hidden && document.activeElement?.id === 'claude-more'`), 'Esc closes it and returns focus to ⋯');
+await js(`document.getElementById('claude-more').click()`);
+await js(`document.getElementById('claude-find').click()`);
+await sleep(150);
+ok(await js(`document.getElementById('claude-menu').hidden && !document.getElementById('claude-search').hidden`), 'choosing Search closes the menu and opens search');
+await js(`document.getElementById('claude-search-close').click()`);
+ok((await js(`document.getElementById('claude-cost').getAttribute('role')`)) === 'meter' && (await js(`document.getElementById('claude-cost').title`)).includes('Chat tab: Claude Opus'), 'the meter is a meter, and its hover text names the model');
+// Badges: Review has open cards; a reply that finishes in another tab gets a dot.
+ok(await js(`Number(document.querySelector('#claude-tabs [data-mode=review]').dataset.count) > 0`), `a tab with open suggestions shows their count (${await js(`document.querySelector('#claude-tabs [data-mode=review]').dataset.count`)})`);
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'SLOW please'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'slow reply started');
+await tab('Review');
+await waitFor(`document.querySelector('#claude-tabs [data-mode=chat]').classList.contains('answering')`, 'Chat marked answering', 4000);
+await waitFor(`document.querySelector('#claude-tabs [data-mode=chat]').classList.contains('unseen')`, 'Chat marked unseen', 15000);
+ok(true, 'a reply that finishes in another tab marks that tab');
+await shot('c19-badges');
+ok(await js(`!document.getElementById('claude-starters').hidden && [...document.querySelectorAll('#claude-starters button')].map(b => b.textContent).join() === 'Review draft'`), 'a tab with a conversation shows only its own starters above the box');
+await js(`document.querySelector('#claude-tabs [aria-selected=true]').focus()`);
+await key('ArrowLeft', 'ArrowLeft', 0, 37);
+await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]')?.dataset.mode === 'draft'`, 'ArrowLeft', 3000);
+await key('Home', 'Home', 0, 36);
+await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]')?.dataset.mode === 'chat'`, 'Home', 3000);
+ok(await js(`document.activeElement?.dataset.mode === 'chat' && document.activeElement.tabIndex === 0`), 'arrow keys and Home move between tabs, and focus follows');
+await sleep(500);
+ok(await js(`!document.querySelector('#claude-tabs [data-mode=chat]').classList.contains('unseen')`), 'opening the tab clears its dot');
 
 // Put his profile back as it was.
 if (profileBefore === null) rmSync(PROFILE, { force: true });

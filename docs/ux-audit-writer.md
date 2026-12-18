@@ -76,14 +76,14 @@ Each finding names the sub-issue of ASH-58 that fixes it.
 ## P0: broken
 
 1. **At third width the tab row scrolls.** Once To do has items, its count no longer fits beside the tabs. "Publish check" is cut to "Publis", and the header's context figure is cut to "Context 31k…". This came with ASH-61's count. Before ASH-61 the row only just fitted.
-    - **Fix:** ASH-63. The ⋯ menu frees the header, and the tab row needs a width budget that includes the count.
+    - **Status:** Fixed in ASH-63. To do and Brief moved up to the header, so the tab row holds only the tabs. `panel-screens.mjs` finds no overflow at any size, and the assistant test checks that the tabs fit.
 
 ## P1: confusing or slow
 
 2. **The starters are shown twice, and they repeat the tabs.** An empty tab shows its own starter buttons (for example Publish check's "Ready to publish?" and "Title & description"). The six-chip row under the conversation shows the same buttons again. Every tab has that chip row, and it wraps to two rows at laptop size and three at third size.
-    - **Fix:** ASH-63. One row, with the current tab's starters only.
+    - **Status:** Fixed in ASH-63. An empty tab shows its starters in its intro. Once the tab has a conversation, one quiet row shows the tab's own starters (none for Chat).
 3. **The space below the conversation grows with each feature.** In a Review tab, quick check, chips, composer and shortcut line take 162 px of 750 (22%). In Publish check, with To do open, they take 244 px (33%). At third width with To do, they take 285 px. The conversation gets what's left.
-    - **Fix:** ASH-63 (chips) and ASH-66 (a shortcut line you can dismiss). The To do list in Publish check should collapse once it's been read.
+    - **Fix:** ASH-63 cut it to 133 px in Review and 183 px in Publish check. Still open: ASH-66 (a shortcut line you can dismiss), and the To do list in Publish check, which should collapse once it's been read.
 4. **A review with five cards is more than two screens long.** Each card has a label row, a quoted or diffed block, a reason and three full-size buttons, 135 to 185 px each. A dismissed card still takes about 100 px.
     - **Fix:** ASH-64. Compact cards, and applied or dismissed cards collapsed to one line.
 5. **"Apply all 2 edits" sits in the middle of the cards,** after the edits and before the notes. It reads like part of the third card. Nothing says how many suggestions there are in all, and there's no way to step through them.
@@ -100,15 +100,15 @@ Each finding names the sub-issue of ASH-58 that fixes it.
 ## P2: polish
 
 10. **The header is a row of text buttons:** Compact, New chat, Past chats, search and close, beside the context figure. Below 520 px the text buttons become icons, but the row is still full.
-    - **Fix:** ASH-63. One ⋯ menu and a small context meter.
+    - **Status:** Fixed in ASH-63. The header has the title, a context meter (a bar towards the compaction point), To do, Brief, a ⋯ menu (New chat, Past chats, Compact, Search) and close.
 11. **The model chip is hidden at laptop size** since ASH-61 (below 680 px of panel). The model now shows only in each tab's tooltip.
-    - **Fix:** ASH-63. Put the model in the meter's hover card.
+    - **Status:** Fixed in ASH-63. The model is in the ⋯ menu's first line and in the meter's hover text.
 12. **A dismissed card's header is spread across the card.** "Note", "Dismissed", "Save for later" and "Don't suggest again" are spaced out by `justify-content: space-between`, so they read as four separate things.
     - **Fix:** ASH-64. The collapsed one-line card puts the status and its two links together.
 13. **A message's Edit, Retry and Copy actions overlap the reply above** when they appear, at every size.
     - **Fix:** ASH-65.
 14. **Tabs have no badges.** Only a dot marks a tab with a conversation, and nothing marks a reply that finished in another tab.
-    - **Fix:** ASH-63.
+    - **Status:** Fixed in ASH-63. A count of open suggestions sits after each tab's name. A tab whose reply finished while you were elsewhere gets a dot, or a filled count, until you open it. The tabs also follow the tablist keys (arrows, Home, End).
 
 ## What works and should stay
 
