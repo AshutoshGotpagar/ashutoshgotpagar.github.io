@@ -84,6 +84,8 @@ createServer(async (req, res) => {
 	const ECHO = 'Here is my feedback on the structure. The opening works, the ending is missing, and the setup steps need their own section so a reader can follow them.';
 	if (lastText.includes('ECHO')) return stream(res, [text(ECHO), tool('update_brief', { section: 'Angle', add: ['E2E: a personal account, not a pitch.'], remove: [] })], 'tool_use', input);
 	if (afterTools && body.messages.some((m) => JSON.stringify(m.content).includes('ECHO please'))) return stream(res, [text(`${ECHO} One more thing: add a GIF.`)], 'end_turn', input);
+	// He puts something off: it goes under To do in the brief.
+	if (lastText.includes('LATER please')) return stream(res, [tool('update_brief', { section: 'To do', add: ['E2E: record a GIF of the switcher'], remove: [] })], 'tool_use', input);
 	if (afterTools) return stream(res, [text('Overall: a solid start. Tighten the opening and back up the numbers.')], 'end_turn', input);
 	if (lastText.includes('Review this draft')) {
 		return stream(res, [

@@ -388,6 +388,58 @@ ok(!rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .car
 await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).querySelector('.card-never').click()`);
 await sleep(500);
 ok(rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).textContent.includes('not again')`)), '"Don\'t suggest again" lists it under Rejected in the brief');
+// To do (decision 0015): "Save for later" on a dismissed card, Claude noting what he puts off,
+// adding and ticking off by hand, and the list in Publish check.
+const todoSection = () => (readFileSync(BRIEF, 'utf8').match(/## To do\n(?:_.*_\n)?((?:- .*\n)*)/)?.[1] ?? '');
+const todoCount = () => js(`(() => { const c = document.getElementById('claude-todo-count'); return c.hidden ? 0 : Number(c.textContent); })()`);
+await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.open')].find(c => c.textContent.includes('Intro paragraph that rambles')); [...c.querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click(); })()`);
+await sleep(400);
+ok(await js(`[...[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Intro paragraph that rambles')).querySelectorAll('.card-never')].map(b => b.textContent).join() === "Save for later,Don't suggest again"`), 'a dismissed card offers "Save for later" next to "Don\'t suggest again"');
+await js(`[...[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Intro paragraph that rambles')).querySelectorAll('.card-never')].find(b => b.textContent === 'Save for later').click()`);
+await waitFor(`document.getElementById('claude-todo-count').textContent === '1'`, 'To do count 1');
+ok(todoSection().includes('- [ ] Change "Intro paragraph that rambles a bit." to "A short intro.": Tighter.') && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Intro paragraph that rambles')).textContent.includes('in To do') && !document.querySelector('#claude-log .card.dismissed .card-never + .card-never')`)) === true, '"Save for later" puts the card under To do in the brief, and the panel shows a count');
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = "Good idea, I'll record that GIF LATER please"; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`[...document.querySelectorAll('#claude-log .brief-note')].some(n => n.textContent.includes('To do'))`, 'Claude notes a to-do');
+await busyDone();
+await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'To do count 2');
+ok(todoSection().includes('E2E: record a GIF of the switcher'), 'what he puts off in a chat, Claude adds to To do, and the count follows');
+const lastBody = readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body;
+ok(JSON.stringify(lastBody.system).includes('To do is his list of work for this post'), 'Claude is told what To do is for');
+await click('#claude-todo');
+await waitFor(`!document.getElementById('claude-todo-panel').hidden && document.querySelectorAll('#claude-todo-list li:not(.empty)').length === 2`, 'To do list');
+await js(`(() => { const i = document.getElementById('claude-todo-input'); i.value = 'E2E: typed to-do'; document.getElementById('claude-todo-add').requestSubmit(); })()`);
+await waitFor(`document.querySelectorAll('#claude-todo-list li:not(.empty)').length === 3`, 'added by hand');
+await sleep(300);
+ok(todoSection().includes('E2E: typed to-do') && (await todoCount()) === 3, 'he can add to-dos by hand');
+await shot('c14-todo');
+const tick = (text) => js(`[...document.querySelectorAll('#claude-todo-list li')].find(l => l.textContent.includes(${JSON.stringify(text)})).querySelector('input').click()`);
+await tick('record a GIF');
+await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'ticked');
+await sleep(300);
+ok(!todoSection().includes('record a GIF') && (await js(`[...document.querySelectorAll('#claude-todo-list li.done')].some(l => l.textContent.includes('record a GIF'))`)), 'ticking an item removes it from the brief, and it stays struck through while the list is open');
+await tick('record a GIF');
+await waitFor(`document.getElementById('claude-todo-count').textContent === '3'`, 'unticked');
+await sleep(300);
+ok(todoSection().includes('record a GIF'), 'unticking puts it back');
+await tick('record a GIF');
+await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'ticked again');
+await click('#claude-todo-close');
+// [x] in the brief ticks one off too.
+await click('#claude-brief');
+await waitFor(`!document.getElementById('claude-notes').hidden && document.getElementById('claude-notes-text').value.includes('- [ ] E2E: typed to-do')`, 'brief with boxes');
+await js(`(() => { const t = document.getElementById('claude-notes-text'); t.value = t.value.replace('- [ ] E2E: typed to-do', '- [x] E2E: typed to-do'); t.dispatchEvent(new Event('input')); })()`);
+await click('#claude-notes-close');
+await waitFor(`document.getElementById('claude-todo-count').textContent === '1'`, 'ticked in the brief');
+ok(!todoSection().includes('typed to-do'), 'writing [x] in the brief ticks an item off');
+await tab('Publish check');
+await waitFor(`!!document.querySelector('#claude-check details.todo')`, 'To do in Publish check');
+ok((await js(`document.querySelector('#claude-check details.todo summary').textContent`)) === 'To do: 1 item left', 'Publish check lists what To do still holds');
+await shot('c15-publish-todo');
+await js(`[...document.querySelectorAll('#claude-check details.todo button')].find(b => b.textContent === 'Done').click()`);
+await waitFor(`!document.querySelector('#claude-check details.todo') && document.getElementById('claude-todo-count').hidden`, 'all done');
+ok(todoSection() === '', '…and Done there ticks it off');
+await tab('Chat');
+await sleep(500);
 // Claude repeating its whole answer after a tool call shows it once, keeping anything new after it.
 await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'ECHO please'; document.getElementById('claude-form').requestSubmit(); })()`);
 await waitFor(`document.getElementById('claude-log').textContent.includes('One more thing: add a GIF.')`, 'the echoed reply');
