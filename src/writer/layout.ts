@@ -142,6 +142,8 @@ apply();
 export const layout = {
 	/** The panel on screen now. */
 	pane: () => effectivePane(),
+	/** Whether the panel is open over the editor (narrow windows), hiding part of the post. */
+	overlay: () => PANE_OVERLAY.matches && overlayOpen,
 	setPane,
 	/** Runs whenever the panel on screen changes, and once now. */
 	onPane(fn: (pane: Pane) => void) {

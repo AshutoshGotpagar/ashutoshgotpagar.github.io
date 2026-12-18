@@ -143,6 +143,47 @@ await key('Escape', 'Escape', 0, 27); await sleep(200);
 await size(1512, 750); await sleep(500);
 ok((await js(`document.body.dataset.list`)) === 'open' && (await js(`document.body.dataset.pane`)) === 'claude', 'widening the window restores the remembered layout');
 
+// Show on a card: one click, the passage centred under the toolbar, even right after typing in the
+// chat box (ProseMirror skipped its own scroll then). In a narrow window the panel steps aside.
+const mouse = async (x, y) => {
+	for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+		await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+};
+const clickEl = async (expr) => {
+	await js(`(${expr}).scrollIntoView({ block: 'nearest' })`);
+	await sleep(150);
+	const r = await js(`(() => { const r = (${expr}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await mouse(r.x, r.y);
+};
+const showBtn = `[...document.querySelectorAll('#claude-log .card-actions button')].find(b => b.textContent === 'Show' && b.closest('.card').textContent.includes('The fix was patience'))`;
+const offExpr = `(() => {
+	const s = getSelection(); if (!s.rangeCount) return null;
+	const r = s.getRangeAt(0).getBoundingClientRect(), box = document.getElementById('editor-wrap').getBoundingClientRect();
+	return Math.round((r.top + r.bottom) / 2 - (box.top + 56 + (box.height - 56) / 2)) + 0; // + 0: -0 can't be sent back as a value
+})()`;
+const offCentre = () => js(offExpr);
+const filler = Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}, long enough to wrap onto a second line in the editor at most widths.`).join('\n\n');
+await js(`fetch('/__writer/post?slug=${SLUG}').then(r => r.json()).then(j => fetch('/__writer/post?slug=${SLUG}', { method: 'PUT', body: JSON.stringify({ data: j.data, body: ${JSON.stringify(FIRST_PARAGRAPH)} + '\\n\\n' + ${JSON.stringify(filler)} + '\\n\\nThe fix was patience more than tools.\\n' }) }))`);
+await navigate(page, `${BASE}/write?post=${SLUG}`); await sleep(2500);
+if ((await js(`document.body.dataset.pane`)) !== 'claude') { await js(`document.getElementById('seg-claude').click()`); await sleep(800); }
+await clickEl(`document.getElementById('claude-input')`); await sleep(200);
+await clickEl(showBtn); await sleep(1200);
+const off1 = await offCentre();
+ok((await js(`getSelection().toString()`)) === 'The fix was patience more than tools.' && Math.abs(off1) < 60, `Show works on the first click after typing in the chat box, passage centred (${off1}px off)`);
+await shot('show-centred');
+await size(746, 750); await sleep(500);
+await js(`document.getElementById('seg-claude').click()`); await sleep(700);
+await js(`document.getElementById('editor-wrap').scrollTop = 0`);
+await js(`${showBtn}.scrollIntoView({ block: 'center' })`); await sleep(200);
+const chatTop = await js(`document.getElementById('claude-log').scrollTop`);
+await clickEl(showBtn); await sleep(1200);
+const off2 = await offCentre();
+ok((await js(`document.body.dataset.pane`)) === 'none' && !(await js(`document.getElementById('claude-back').hidden`)) && Math.abs(off2) < 60, `narrow window: the panel steps aside so the passage shows, centred (${off2}px off), with Back to Claude`);
+await shot('show-narrow');
+await js(`document.getElementById('claude-back').click()`); await sleep(600);
+ok((await js(`document.body.dataset.pane`)) === 'claude' && (await js(`document.getElementById('claude-back').hidden`)) && Math.abs((await js(`document.getElementById('claude-log').scrollTop`)) - chatTop) < 5, 'Back to Claude returns to the chat where it was');
+await size(1512, 750); await sleep(300);
+
 console.log(`\n${fails} failed; page errors:`, JSON.stringify(errs));
 await b.close();
 process.exit(fails || errs.length ? 1 : 0);

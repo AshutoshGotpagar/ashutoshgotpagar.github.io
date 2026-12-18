@@ -81,6 +81,7 @@ import { Font } from 'astro:assets';
 				</div>
 				<div id="editor"></div>
 			</div>
+			<button id="claude-back" type="button" class="primary back-to-claude" hidden><span class="spark" aria-hidden="true">✦</span> Back to Claude</button>
 		</main>
 
 		<section class="preview-pane" id="pane" aria-label="Side panel">
@@ -1363,6 +1364,24 @@ import { Font } from 'astro:assets';
 				text-decoration-color: var(--claude);
 				text-decoration-thickness: 2px;
 				text-underline-offset: 4px;
+			}
+			::highlight(claude-flash) {
+				background-color: color-mix(in srgb, var(--claude) 32%, transparent);
+			}
+			.back-to-claude {
+				position: fixed;
+				right: 1.2rem;
+				bottom: 1.2rem;
+				z-index: 30;
+				border-radius: 999px;
+				padding: 0.55em 1em;
+				box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+			}
+			.back-to-claude .spark {
+				color: inherit;
+			}
+			.back-to-claude[hidden] {
+				display: none;
 			}
 			::highlight(claude-focus) {
 				background-color: color-mix(in srgb, var(--claude) 22%, transparent);

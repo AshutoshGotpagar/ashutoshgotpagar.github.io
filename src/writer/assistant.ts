@@ -233,11 +233,49 @@ export function createAssistant(host: Host) {
 		const ok = withView((view) => {
 			const hit = findQuote(view.state.doc, text);
 			if (!hit) return false;
-			view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.from, hit.to)).scrollIntoView());
-			view.focus();
+			reveal(view, hit.from, hit.to);
 			return true;
 		});
 		if (!ok) host.toast("Can't find that line in the editor. It may be inside code or formatting.", true);
+	}
+
+	const backBtn = $('claude-back');
+	backBtn.addEventListener('click', () => layout.setPane('claude'));
+	let flashTimer = 0;
+
+	/**
+	 * Show: selects a passage and scrolls the editor so it sits in the middle, whichever box had
+	 * focus (ProseMirror's own scrollIntoView skipped it when the chat box had focus). In a narrow
+	 * window the panel covers the post, so it steps aside, with a button to come back.
+	 */
+	function reveal(view: EditorView, from: number, to: number) {
+		view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+		view.focus();
+		if (layout.overlay()) {
+			layout.setPane(null);
+			backBtn.hidden = false;
+		}
+		// After the layout settles (the panel may just have moved), measure and scroll.
+		requestAnimationFrame(() =>
+			requestAnimationFrame(() => {
+				const scroller = $('editor-wrap');
+				const box = scroller.getBoundingClientRect();
+				const top = view.coordsAtPos(from).top;
+				const bottom = view.coordsAtPos(to).bottom;
+				const sticky = 56; // the toolbar that sticks to the top of the editor
+				const room = box.height - sticky;
+				const y =
+					bottom - top < room * 0.7
+						? (top + bottom) / 2 - (box.top + sticky + room / 2) // fits: centre it
+						: top - (box.top + sticky + room * 0.2); // tall: show it from its start
+				const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+				scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + y), behavior: reduce ? 'auto' : 'smooth' });
+				const r = rangeFor(view, from, to);
+				setMark('claude-flash', r ? [r] : []);
+				clearTimeout(flashTimer);
+				flashTimer = window.setTimeout(() => setMark('claude-flash', []), 1600);
+			}),
+		);
 	}
 
 	// ----- context meter: what the next message sends -----
@@ -861,8 +899,7 @@ export function createAssistant(host: Host) {
 		const ok = withView((view) => {
 			const hit = findQuote(view.state.doc, card.input.quote ?? card.input.after ?? '');
 			if (!hit) return false;
-			view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.from, hit.to)).scrollIntoView());
-			view.focus();
+			reveal(view, hit.from, hit.to);
 			return true;
 		});
 		if (!ok) host.toast("Can't find that passage in the post anymore.", true);
@@ -1535,6 +1572,7 @@ export function createAssistant(host: Host) {
 		const initial = firstPane;
 		firstPane = false;
 		refreshMarks();
+		if (pane === 'claude') backBtn.hidden = true;
 		if (pane !== 'claude') return;
 		checkReady();
 		load();
