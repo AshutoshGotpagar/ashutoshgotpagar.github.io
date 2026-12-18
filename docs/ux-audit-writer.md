@@ -59,3 +59,60 @@ The screens are wide but short. Vertical space is the scarcest thing, and in a t
     - **Status:** Fixed. The list is shorter on short screens, so floating-ui's `flip()` can place it above or below the cursor. The layout test now checks the whole menu is on screen.
 - **Long titles are cut off at narrow widths.** At 1000 px with the panel open, the title field clipped "Layout fixture 4 (safe to delete)" instead of wrapping.
     - **Status:** Fixed. The title and description are textareas that wrap and grow but stay one line of text: Enter moves on, and pasted line breaks become spaces.
+
+---
+
+# UX audit: the Claude panel
+
+- **Date:** 2026-12-19
+- **Issue:** ASH-62, for the ASH-58 redesign
+- **Screens:** the same four sizes as above (laptop 1512×750, monitor 1536×790, third 1000×750, half 746×750), in light and dark. At laptop size the panel is about 540 px wide; at third size, about 360 px.
+- **Method:** `tests/e2e/panel-screens.mjs` takes 12 states at each size against the fake API. The states are: an empty tab, a chat, a review from top to end, streaming, an error, the brief, To do, past chats, search, and Publish check. It also flags anything running off the screen and a tab row that scrolls. That makes 96 screenshots, reviewed by eye.
+
+The panel works in every state. The problem is weight. Fixed parts (header, tabs, chips, quick check, composer, shortcut line) take a third of a 750 px window. Each item in the conversation (an activity line, a card, a brief note) gets a full-size block of its own.
+
+Each finding names the sub-issue of ASH-58 that fixes it.
+
+## P0: broken
+
+1. **At third width the tab row scrolls.** Once To do has items, its count no longer fits beside the tabs. "Publish check" is cut to "Publis", and the header's context figure is cut to "Context 31k…". This came with ASH-61's count. Before ASH-61 the row only just fitted.
+    - **Fix:** ASH-63. The ⋯ menu frees the header, and the tab row needs a width budget that includes the count.
+
+## P1: confusing or slow
+
+2. **The starters are shown twice, and they repeat the tabs.** An empty tab shows its own starter buttons (for example Publish check's "Ready to publish?" and "Title & description"). The six-chip row under the conversation shows the same buttons again. Every tab has that chip row, and it wraps to two rows at laptop size and three at third size.
+    - **Fix:** ASH-63. One row, with the current tab's starters only.
+3. **The space below the conversation grows with each feature.** In a Review tab, quick check, chips, composer and shortcut line take 162 px of 750 (22%). In Publish check, with To do open, they take 244 px (33%). At third width with To do, they take 285 px. The conversation gets what's left.
+    - **Fix:** ASH-63 (chips) and ASH-66 (a shortcut line you can dismiss). The To do list in Publish check should collapse once it's been read.
+4. **A review with five cards is more than two screens long.** Each card has a label row, a quoted or diffed block, a reason and three full-size buttons, 135 to 185 px each. A dismissed card still takes about 100 px.
+    - **Fix:** ASH-64. Compact cards, and applied or dismissed cards collapsed to one line.
+5. **"Apply all 2 edits" sits in the middle of the cards,** after the edits and before the notes. It reads like part of the third card. Nothing says how many suggestions there are in all, and there's no way to step through them.
+    - **Fix:** ASH-64. A group header ("5 suggestions · Apply all · Review one by one") and review mode.
+6. **Activity pushes the answer down.** Four "· Read …" and "· Searched …" lines take 130 px before the review's first word. Brief notes are separate dashed boxes, one per section.
+    - **Fix:** ASH-65. "Looked at 4 sources ▸" and "Noted 2 things in the brief ▸".
+7. **An error looks like activity.** It's a grey "·" line with the raw API text, for example "Claude API error 400: 400 Fake error… (path: /v1/messages, type: invalid_request_error)". Retry is only in the message's hover actions.
+    - **Fix:** ASH-65. An error block in the chat, with a plain message, the detail behind a toggle, and a Retry button.
+8. **While streaming, the status says only "Claude is still working…",** whatever Claude is doing.
+    - **Fix:** ASH-65. "Reading README.md…", "Searching…", "Writing…".
+9. **The brief and past chats cover the whole panel,** tabs included. The brief is raw Markdown in a monospace textarea, with `_hint_` lines in underscores. To do items appear there as `- [ ]` lines too.
+    - **Fix:** ASH-67. A side sheet that leaves the chat visible, with the brief shown as sections.
+
+## P2: polish
+
+10. **The header is a row of text buttons:** Compact, New chat, Past chats, search and close, beside the context figure. Below 520 px the text buttons become icons, but the row is still full.
+    - **Fix:** ASH-63. One ⋯ menu and a small context meter.
+11. **The model chip is hidden at laptop size** since ASH-61 (below 680 px of panel). The model now shows only in each tab's tooltip.
+    - **Fix:** ASH-63. Put the model in the meter's hover card.
+12. **A dismissed card's header is spread across the card.** "Note", "Dismissed", "Save for later" and "Don't suggest again" are spaced out by `justify-content: space-between`, so they read as four separate things.
+    - **Fix:** ASH-64. The collapsed one-line card puts the status and its two links together.
+13. **A message's Edit, Retry and Copy actions overlap the reply above** when they appear, at every size.
+    - **Fix:** ASH-65.
+14. **Tabs have no badges.** Only a dot marks a tab with a conversation, and nothing marks a reply that finished in another tab.
+    - **Fix:** ASH-63.
+
+## What works and should stay
+
+- **Search:** clear, with a count and arrows, and matches highlighted in cards as well as in messages.
+- **Diffs in suggested edits:** removed words struck through in red and new words in green read at a glance, in light and dark.
+- **The To do panel** (ASH-61): a short list with tick boxes and an Add field.
+- **No overflow** at monitor, laptop or half size in any state.
