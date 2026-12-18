@@ -22,32 +22,54 @@ export interface Hit {
 
 const normChar = (c: string) => (/[‘’]/.test(c) ? "'" : /[“”]/.test(c) ? '"' : /\s/.test(c) ? ' ' : c);
 
+/** Inline Markdown outside code spans: unwrap links, images and paired emphasis; drop backslash escapes. */
+function stripProse(s: string) {
+	return s
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\*\*(?=\S)(.*?\S)\*\*/g, '$1')
+		// __ is emphasis only at word edges, so snake__case and class names like a.com__-b stay.
+		.replace(/(^|[^\p{L}\p{N}_])__(?=\S)(.*?\S)__(?![\p{L}\p{N}_])/gu, '$1$2')
+		.replace(/~~(?=\S)(.*?\S)~~/g, '$1')
+		.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
+
+/**
+ * One line of inline Markdown as the text a reader sees. Code spans keep their content as
+ * written (underscores, <tags>, backslashes); only unpaired markers outside them stay.
+ */
+export function stripInline(line: string) {
+	let out = '';
+	let last = 0;
+	for (const m of line.matchAll(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g)) {
+		out += stripProse(line.slice(last, m.index));
+		const code = m[2];
+		out += /^ [\s\S]* $/.test(code) && code.trim() ? code.slice(1, -1) : code; // CommonMark trims one space each side
+		last = m.index! + m[0].length;
+	}
+	return out + stripProse(line.slice(last));
+}
+
+const normSpace = (s: string) => s.split('').map(normChar).join('').replace(/ +/g, ' ').trim();
+
 /** Quotes come from Claude as plain text; drop Markdown syntax it may have kept anyway, line by line. */
 export function normQuote(q: string) {
-	return q
-		.split('\n')
-		.map((line) =>
-			line
-				.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-				.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-				.replace(/(\*\*|__|`|~~)/g, '')
-				.replace(/^\s*(>\s*)*(#+|[-*+]|\d+[.)])\s+/, ''),
-		)
-		.join(' ')
-		.split('')
-		.map(normChar)
-		.join('')
-		.replace(/ +/g, ' ')
-		.trim();
+	return normSpace(
+		q
+			.split('\n')
+			.map((line) => stripInline(line.replace(/^\s*(>\s*)*(#+|[-*+]|\d+[.)])\s+/, '')))
+			.join(' '),
+	);
 }
 
 /**
  * Finds a quote in the post, within one block or across several in document order (blocks
- * are joined by a space). Exact case first, then ignoring case.
+ * are joined by a space). Tries the quote with Markdown stripped, then as written (for a post
+ * that shows the syntax literally); exact case first, then ignoring case.
  */
 export function findQuote(doc: PMNode, quote: string): Hit | null {
-	const needle = normQuote(quote);
-	if (!needle) return null;
+	const needles = [...new Set([normQuote(quote), normSpace(quote.split('\n').join(' '))])].filter(Boolean);
+	if (!needles.length) return null;
 	let text = '';
 	const map: number[] = [];
 	const push = (c: string, pos: number) => {
@@ -65,9 +87,15 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 		});
 		return false;
 	});
-	for (const hay of [text, text.toLowerCase()]) {
-		const at = hay.indexOf(hay === text ? needle : needle.toLowerCase());
-		if (at >= 0) return { from: map[at], to: map[at + needle.length - 1] + 1 };
+	const lower = text.toLowerCase();
+	for (const needle of needles) {
+		for (const [hay, find] of [
+			[text, needle],
+			[lower, needle.toLowerCase()],
+		]) {
+			const at = hay.indexOf(find);
+			if (at >= 0) return { from: map[at], to: map[at + find.length - 1] + 1 };
+		}
 	}
 	return null;
 }

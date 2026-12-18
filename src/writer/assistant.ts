@@ -12,7 +12,7 @@ import { Fragment, type Node as PMNode } from '@milkdown/kit/prose/model';
 import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { Marked } from 'marked';
-import { findQuote, normQuote, plainText, replaceHit, type Applied } from './apply';
+import { findQuote, normQuote, plainText, replaceHit, stripInline, type Applied } from './apply';
 import { checkPost, describeIssues, type Issue } from './check';
 import { layout } from './layout';
 import { confirmDialog } from './ui';
@@ -1932,9 +1932,9 @@ export function createAssistant(host: Host) {
 /** Inline Markdown as the plain text a reader sees; line breaks and list markers stay. */
 function plainMarkdown(s: string) {
 	return s
-		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-		.replace(/(\*\*|__|`|~~)/g, '')
+		.split('\n')
+		.map(stripInline)
+		.join('\n')
 		.replace(/\n{2,}/g, '\n')
 		.trim();
 }
