@@ -2,6 +2,12 @@
 // WYSIWYG editor (Milkdown Crepe, saves Markdown), autosave, live preview, publish,
 // and the Claude assistant (./assistant.ts).
 import { Crepe } from '@milkdown/crepe';
+import { editorViewCtx, serializerCtx } from '@milkdown/kit/core';
+import { diffPluginKey, startDiffReviewCmd } from '@milkdown/kit/plugin/diff';
+import { streamingPluginKey } from '@milkdown/kit/plugin/streaming';
+import type { Node } from '@milkdown/kit/prose/model';
+import { Plugin } from '@milkdown/kit/prose/state';
+import { $prose, callCommand } from '@milkdown/kit/utils';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 import { createAssistant } from './assistant';
@@ -200,6 +206,10 @@ const assistant = createAssistant({
 		description: descIn.value,
 		body: crepe ? cleanMarkdown(crepe.getMarkdown()) : '',
 	}),
+	saved: () => {
+		scheduleSave();
+		saveNow();
+	},
 	setField: (field, value) => {
 		const el = field === 'title' ? titleIn : descIn;
 		el.value = value;
@@ -260,13 +270,108 @@ async function mountEditor(markdown: string) {
 		},
 	});
 	crepe.on((listener) => {
-		listener.markdownUpdated((_ctx, md) => {
-			if (md !== baseline) scheduleSave();
+		listener.markdownUpdated(() => {
+			if (docMarkdown() !== baseline) scheduleSave();
 			assistant.docChanged();
 		});
 	});
+	crepe.editor.use(reviewWatch);
 	await crepe.create();
 	baseline = crepe.getMarkdown();
+}
+
+const serialize = (doc: Node) => crepe!.editor.action((ctx) => ctx.get(serializerCtx)(doc));
+
+/**
+ * The post as it should be saved. While a Ctrl+J reply streams in, its half-written text sits in
+ * the document; the post is the document from before it started.
+ */
+function docMarkdown(): string | undefined {
+	if (!crepe) return undefined;
+	const view = crepe.editor.action((ctx) => ctx.get(editorViewCtx));
+	const streaming = streamingPluginKey.getState(view.state);
+	return streaming?.active ? serialize(streaming.originalDoc) : crepe.getMarkdown();
+}
+
+// ---------- Ctrl+J suggestions waiting for Accept or Reject ----------
+// The editor keeps a suggestion only in memory, beside the unchanged post. It is saved to
+// .writer/inline/<slug>.json as it changes and shown again when the post is opened.
+
+type PendingReview = { base: string; suggested: string; rejected: { fromB: number; toB: number }[]; instruction: string };
+let reviewTimer: number | undefined;
+let reviewSaved = false;
+
+function pendingReview(): PendingReview | null {
+	if (!crepe) return null;
+	return crepe.editor.action((ctx) => {
+		const view = ctx.get(editorViewCtx);
+		const diff = diffPluginKey.getState(view.state);
+		if (!diff?.active) return null;
+		const session = ctx.get('aiSession' as never) as { lastInstruction?: string } | undefined;
+		return {
+			base: serialize(view.state.doc),
+			suggested: serialize(diff.newDoc),
+			rejected: diff.rejectedRanges,
+			instruction: session?.lastInstruction ?? '',
+		};
+	});
+}
+
+function reviewBody(): string | null {
+	const p = pendingReview();
+	if (!p && !reviewSaved) return null; // nothing to save, nothing to clear
+	return JSON.stringify(p);
+}
+
+function saveReview() {
+	clearTimeout(reviewTimer);
+	reviewTimer = undefined;
+	const slug = current?.slug;
+	const body = reviewBody();
+	if (!slug || body === null) return;
+	reviewSaved = body !== 'null';
+	api(`/ai/pending?slug=${slug}`, { method: 'PUT', body }).catch((err) => toast(`Couldn't keep the Ctrl+J suggestion: ${(err as Error).message}`, true));
+}
+
+/** Watches the review: saves the suggestion as it changes, and the post the moment a review ends. */
+const reviewWatch = $prose(
+	() =>
+		new Plugin({
+			view: () => ({
+				update(view, prev) {
+					const now = diffPluginKey.getState(view.state);
+					const before = diffPluginKey.getState(prev);
+					if (now === before) return;
+					clearTimeout(reviewTimer);
+					reviewTimer = window.setTimeout(saveReview, 300);
+					// Accepted or rejected: save the post now rather than after the typing pause.
+					if (before?.active && !now?.active) window.setTimeout(() => (scheduleSave(), saveNow()), 0);
+				},
+			}),
+		}),
+);
+
+/** Shows a suggestion kept from before a reload, if the post hasn't changed since. */
+async function restoreReview(slug: string) {
+	reviewSaved = false;
+	const saved = await api<PendingReview | null>(`/ai/pending?slug=${slug}`).catch(() => null);
+	if (!saved || !crepe || current?.slug !== slug) return;
+	reviewSaved = true;
+	if (cleanMarkdown(saved.base) !== cleanMarkdown(crepe.getMarkdown())) {
+		saveReview(); // no review is open, so this clears it
+		toast('A Ctrl+J suggestion from before the reload no longer matches the post, so it was dropped.', true);
+		return;
+	}
+	crepe.editor.action((ctx) => {
+		// Crepe shows Accept all / Reject all only for reviews it thinks Claude started. Retry stays
+		// off: it would need the passage the request was for, which a reload doesn't keep.
+		const session = ctx.get('aiSession' as never) as Record<string, unknown>;
+		ctx.set('aiSession' as never, { ...session, diffOwnedByAI: true, lastInstruction: '' } as never);
+		callCommand(startDiffReviewCmd.key, saved.suggested)(ctx);
+		const view = ctx.get(editorViewCtx);
+		for (const r of saved.rejected) view.dispatch(view.state.tr.setMeta(diffPluginKey, { type: 'reject', ...r }));
+	});
+	toast('Your Ctrl+J suggestion is back. Accept or reject it in the post.');
 }
 
 async function unmountEditor() {
@@ -292,6 +397,7 @@ function showState(p: PostSummary) {
 
 async function openPost(slug: string, pushHistory = true) {
 	await saveNow();
+	if (reviewTimer !== undefined) saveReview(); // the old post's open suggestion, before its editor goes
 	try {
 		const { data, body, ext } = await api<{ data: PostData; body: string; ext: string }>(`/post?slug=${slug}`);
 		current = { slug, ext, ...data };
@@ -311,7 +417,10 @@ async function openPost(slug: string, pushHistory = true) {
 		const isMdx = ext === '.mdx';
 		mdxNote.hidden = !isMdx;
 		if (isMdx) await unmountEditor();
-		else await mountEditor(body);
+		else {
+			await mountEditor(body);
+			await restoreReview(slug);
+		}
 
 		renderLists();
 		loadPreview(slug);
@@ -354,6 +463,9 @@ function scheduleSave() {
 	saveTimer = window.setTimeout(saveNow, 700);
 }
 
+let saveSeq = 0;
+const nextSeq = () => (saveSeq = Math.max(Date.now(), saveSeq + 1));
+
 function saveNow(): Promise<void> {
 	if (saveTimer === undefined) return pending;
 	clearTimeout(saveTimer);
@@ -361,12 +473,13 @@ function saveNow(): Promise<void> {
 	const post = current;
 	if (!post) return pending;
 	const data = fields();
-	const raw = crepe ? crepe.getMarkdown() : undefined;
+	const raw = docMarkdown();
 	const body = raw === undefined ? undefined : cleanMarkdown(raw);
+	const seq = nextSeq();
 	pending = pending.then(async () => {
 		try {
 			setStatus('Saving…');
-			await api(`/post?slug=${post.slug}`, { method: 'PUT', body: JSON.stringify({ data, body }) });
+			await api(`/post?slug=${post.slug}`, { method: 'PUT', body: JSON.stringify({ data, body, seq }) });
 			if (raw !== undefined) baseline = raw;
 			const summary = posts.find((p) => p.slug === post.slug);
 			if (summary) Object.assign(summary, data);
@@ -397,8 +510,57 @@ window.addEventListener('keydown', (e) => {
 		}
 	}
 });
-window.addEventListener('beforeunload', () => {
+// ---------- leaving the page ----------
+// An ordinary save is cancelled when the page goes away, and the editor reports a change only after
+// a short pause. So on the way out, unsaved work is sent at once with keepalive, which outlives the
+// page. keepalive requests are limited to 64 KB; anything bigger asks before leaving.
+
+const KEEPALIVE_MAX = 60_000;
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+/** Sends what isn't saved yet. False if it was too big to send this way. */
+function flushOnLeave(): boolean {
+	const post = current;
+	if (!post) return true;
+	let ok = true;
+	const raw = docMarkdown();
+	if (saveTimer !== undefined || (raw !== undefined && raw !== baseline)) {
+		const payload = JSON.stringify({ data: fields(), body: raw === undefined ? undefined : cleanMarkdown(raw), seq: nextSeq() });
+		if (bytes(payload) <= KEEPALIVE_MAX) {
+			clearTimeout(saveTimer);
+			saveTimer = undefined;
+			fetch(`/__writer/post?slug=${post.slug}`, { method: 'PUT', body: payload, keepalive: true });
+			if (raw !== undefined) baseline = raw;
+		} else ok = false;
+	}
+	const review = reviewBody();
+	if (review !== null) {
+		if (bytes(review) <= KEEPALIVE_MAX) {
+			clearTimeout(reviewTimer);
+			reviewSaved = review !== 'null';
+			fetch(`/__writer/ai/pending?slug=${post.slug}`, { method: 'PUT', body: review, keepalive: true });
+		} else ok = false;
+	}
+	return ok;
+}
+
+window.addEventListener('beforeunload', (e) => {
+	if (flushOnLeave()) return;
+	// Too big to send on the way out: save normally and ask the browser to hold the page.
+	scheduleSave();
 	saveNow();
+	saveReview();
+	e.preventDefault();
+});
+window.addEventListener('pagehide', () => flushOnLeave());
+// Switching away (another app, sleep, a reboot into another OS): save while the page is still alive.
+document.addEventListener('visibilitychange', () => {
+	if (document.visibilityState !== 'hidden' || !current) return;
+	if (saveTimer !== undefined || docMarkdown() !== baseline) {
+		scheduleSave();
+		saveNow();
+	}
+	if (reviewTimer !== undefined) saveReview();
 });
 
 // ---------- preview ----------

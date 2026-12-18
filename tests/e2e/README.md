@@ -6,6 +6,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 |---|---|---|
 | `layout.test.mjs` | 30 layout and interaction checks at laptop and half-screen widths: panels, drawer, focus mode, autosave, Ctrl+J, slash menu, dialogs | none |
 | `screenshots.mjs [light\|dark\|both] [size]` | 56 screenshots: laptop, monitor, third and half widths, light and dark, to look at by eye. Runs 4 workers in parallel: 22 s, against 84 s with one | none |
+| `reload.test.mjs` | Reloading right after an edit keeps it: an applied card, an accepted Ctrl+J rewrite, an unaccepted Ctrl+J suggestion, and never a half-streamed reply. Against `fake-anthropic.mjs` | none |
 | `assistant.test.mjs` | 20 checks of the Claude panel and inline rewrite, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
 Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.
@@ -31,6 +32,7 @@ systemd-run --user --scope --unit=my-site-fake-api -p MemoryMax=256M -- node tes
 WRITER_AI_BACKEND=api ANTHROPIC_BASE_URL=http://127.0.0.1:4499 ANTHROPIC_API_KEY=test-key \
   systemd-run --user --scope --unit=my-site-dev-test -p MemoryMax=2G -p MemorySwapMax=512M -- ./node_modules/.bin/astro dev --port 4400 &
 E2E_BASE=http://localhost:4400 node tests/e2e/assistant.test.mjs
+E2E_BASE=http://localhost:4400 node tests/e2e/reload.test.mjs
 systemctl --user stop my-site-dev-test.scope my-site-fake-api.scope
 ```
 

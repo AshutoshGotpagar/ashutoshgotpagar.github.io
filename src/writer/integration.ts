@@ -1,6 +1,7 @@
 // Local writing tool. Adds the /write page and a small file API to the dev server only.
 // Nothing here is part of `astro build`, so the live site has no /write page.
 import { execFile } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,9 @@ import { HttpError, Posts, assertSlug } from './posts';
 
 const run = promisify(execFile);
 const MAX_BODY = 25 * 1024 * 1024;
+/** The newest save each post has had, so an older one arriving late is ignored. */
+const lastSeq = new Map<string, number>();
+const pendingFile = (root: string, slug: string) => path.join(root, '.writer', 'inline', `${slug}.json`);
 
 export default function writer(): AstroIntegration {
 	let root = '';
@@ -102,8 +106,32 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, await posts.read(slug()));
 
 		case 'PUT /post': {
-			const { data, body } = JSON.parse((await readBody(req)).toString('utf8'));
-			await posts.write(slug(), data ?? {}, typeof body === 'string' ? body : undefined);
+			const { data, body, seq } = JSON.parse((await readBody(req)).toString('utf8'));
+			const s = slug();
+			// A save sent while leaving the page can overtake one still on its way: the newer wins.
+			if (typeof seq === 'number') {
+				if (seq < (lastSeq.get(s) ?? 0)) return send(res, 200, { ok: true, stale: true });
+				lastSeq.set(s, seq);
+			}
+			await posts.write(s, data ?? {}, typeof body === 'string' ? body : undefined);
+			return send(res, 200, { ok: true });
+		}
+
+		// A Ctrl+J suggestion waiting for Accept or Reject, kept so a reload doesn't lose it.
+		case 'GET /ai/pending': {
+			const text = await readFile(pendingFile(root, slug()), 'utf8').catch(() => 'null');
+			return send(res, 200, JSON.parse(text));
+		}
+
+		case 'PUT /ai/pending': {
+			const file = pendingFile(root, slug());
+			const review = JSON.parse((await readBody(req)).toString('utf8') || 'null');
+			if (!review) await rm(file, { force: true });
+			else {
+				if (typeof review.base !== 'string' || typeof review.suggested !== 'string') throw new HttpError(400, 'Expected base and suggested');
+				await mkdir(path.dirname(file), { recursive: true });
+				await writeFile(file, JSON.stringify({ base: review.base, suggested: review.suggested, rejected: Array.isArray(review.rejected) ? review.rejected : [], instruction: String(review.instruction ?? '') }));
+			}
 			return send(res, 200, { ok: true });
 		}
 

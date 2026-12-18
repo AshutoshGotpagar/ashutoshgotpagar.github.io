@@ -66,6 +66,8 @@ createServer(async (req, res) => {
 	if (!body.tools) {
 		// Inline rewrite: return a replacement for the selection.
 		const sel = lastText.match(/<selection>\n([\s\S]*?)\n<\/selection>/)?.[1];
+		// "SLOW" streams word by word over about 6 seconds, for reloading mid-reply.
+		if (lastText.includes('SLOW')) return stream(res, [text(`A slow reply: ${Array.from({ length: 40 }, (_, k) => `word${k + 1}`).join(' ')} END.`)], 'end_turn', undefined, 150);
 		return stream(res, [text(sel ? 'It was easier than I expected.' : 'A brand new sentence from Claude.')], 'end_turn');
 	}
 	// Context grows with the conversation, like the real API; "LONG CONTEXT" pretends it's huge.

@@ -22,6 +22,8 @@ export interface Host {
 	crepe(): Crepe | null;
 	post(): { title: string; description: string; body: string };
 	setField(field: 'title' | 'description', value: string): void;
+	/** Saves the post now: after an Apply or Undo, rather than after the typing pause. */
+	saved(): void;
 	toast(message: string, isError?: boolean): void;
 }
 
@@ -867,6 +869,7 @@ export function createAssistant(host: Host) {
 					b.disabled = card.status !== 'open';
 					b.addEventListener('click', () => {
 						host.setField(x.field, option);
+						host.saved();
 						setStatus(card, 'applied');
 						host.toast(`${x.field === 'title' ? 'Title' : 'Description'} updated.`);
 					});
@@ -920,6 +923,7 @@ export function createAssistant(host: Host) {
 		tr.setSelection(at.to > at.from ? TextSelection.between($from, $to) : TextSelection.near($from)).scrollIntoView();
 		view.dispatch(tr);
 		view.focus();
+		host.saved(); // an Apply or Undo is saved at once, so a reload right after keeps it
 	}
 
 	/** Applies a suggested edit. Returns null on success, or why it couldn't. */
