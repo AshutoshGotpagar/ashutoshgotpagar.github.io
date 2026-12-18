@@ -70,6 +70,11 @@ createServer(async (req, res) => {
 		if (lastText.includes('SLOW')) return stream(res, [text(`A slow reply: ${Array.from({ length: 40 }, (_, k) => `word${k + 1}`).join(' ')} END.`)], 'end_turn', undefined, 150);
 		return stream(res, [text(sel ? 'It was easier than I expected.' : 'A brand new sentence from Claude.')], 'end_turn');
 	}
+	// An API error the SDK doesn't retry, for screenshots of the error state.
+	if (lastText.includes('FAIL PLEASE')) {
+		res.writeHead(400, { 'Content-Type': 'application/json' });
+		return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Fake error for the screenshots.' } }));
+	}
 	// Context grows with the conversation, like the real API; "LONG CONTEXT" pretends it's huge.
 	const input = lastText.includes('LONG CONTEXT') ? 60_000 : 1000 + Math.round(JSON.stringify(body.messages).length / 4);
 	// A slow reply, for stopping it, leaving the post or reloading while it streams.

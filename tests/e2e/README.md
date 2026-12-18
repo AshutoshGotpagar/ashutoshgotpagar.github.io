@@ -6,6 +6,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 |---|---|---|
 | `layout.test.mjs` | 30 layout and interaction checks at laptop and half-screen widths: panels, drawer, focus mode, autosave, Ctrl+J, slash menu, dialogs | none |
 | `screenshots.mjs [light\|dark\|both] [size]` | 56 screenshots: laptop, monitor, third and half widths, light and dark, to look at by eye. Runs 4 workers in parallel: 22 s, against 84 s with one | none |
+| `panel-screens.mjs [light\|dark\|both] [size]` | 12 states of the Claude panel at each size, light and dark (96 screenshots): empty tab, chat, review, streaming, error, brief, To do, past chats, search, Publish check. Flags overflow and a scrolling tab row. Against `fake-anthropic.mjs` | none |
 | `reload.test.mjs` | Reloading right after an edit keeps it: an applied card, an accepted Ctrl+J rewrite, an unaccepted Ctrl+J suggestion, and never a half-streamed reply. Against `fake-anthropic.mjs` | none |
 | `assistant.test.mjs` | 106 checks of the Claude panel and inline rewrite, including tabs, the brief and To do, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
