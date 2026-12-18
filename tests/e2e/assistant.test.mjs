@@ -385,7 +385,7 @@ await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.su
 await sleep(500);
 const rejectedLine = () => /## Rejected\n(_.*_\n)?- suggest_edit on "Remove me please\./.test(readFileSync(BRIEF, 'utf8'));
 ok(!rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].some(c => c.textContent.includes('Remove me please') && c.querySelector('.card-never'))`)), 'Dismiss only sets a card aside: nothing goes under Rejected, and the card offers "Don\'t suggest again"');
-await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).querySelector('.card-never').click()`);
+await js(`[...[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).querySelectorAll('.card-never')].find(b => b.textContent === "Don't suggest again").click()`);
 await sleep(500);
 ok(rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card.dismissed')].find(c => c.textContent.includes('Remove me please')).textContent.includes('not again')`)), '"Don\'t suggest again" lists it under Rejected in the brief');
 // To do (decision 0015): "Save for later" on a dismissed card, Claude noting what he puts off,
@@ -411,7 +411,7 @@ await js(`(() => { const i = document.getElementById('claude-todo-input'); i.val
 await waitFor(`document.querySelectorAll('#claude-todo-list li:not(.empty)').length === 3`, 'added by hand');
 await sleep(300);
 ok(todoSection().includes('E2E: typed to-do') && (await todoCount()) === 3, 'he can add to-dos by hand');
-await shot('c14-todo');
+await shot('c16-todo');
 const tick = (text) => js(`[...document.querySelectorAll('#claude-todo-list li')].find(l => l.textContent.includes(${JSON.stringify(text)})).querySelector('input').click()`);
 await tick('record a GIF');
 await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'ticked');
@@ -434,10 +434,12 @@ ok(!todoSection().includes('typed to-do'), 'writing [x] in the brief ticks an it
 await tab('Publish check');
 await waitFor(`!!document.querySelector('#claude-check details.todo')`, 'To do in Publish check');
 ok((await js(`document.querySelector('#claude-check details.todo summary').textContent`)) === 'To do: 1 item left', 'Publish check lists what To do still holds');
-await shot('c15-publish-todo');
+await shot('c17-publish-todo');
+ok(await js(`(() => { const t = document.getElementById('claude-tabs'); return t.scrollWidth <= t.clientWidth + 1; })()`), 'every tab still fits beside To do and Brief, without scrolling');
 await js(`[...document.querySelectorAll('#claude-check details.todo button')].find(b => b.textContent === 'Done').click()`);
 await waitFor(`!document.querySelector('#claude-check details.todo') && document.getElementById('claude-todo-count').hidden`, 'all done');
-ok(todoSection() === '', '…and Done there ticks it off');
+for (let t = 0; t < 30 && todoSection() !== ''; t++) await sleep(100);
+ok(todoSection() === '', `…and Done there ticks it off (${JSON.stringify(todoSection())})`);
 await tab('Chat');
 await sleep(500);
 // Claude repeating its whole answer after a tool call shows it once, keeping anything new after it.

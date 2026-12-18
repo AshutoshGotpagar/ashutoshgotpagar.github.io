@@ -105,7 +105,7 @@ import { Font } from 'astro:assets';
 				<div class="tabs-row">
 					<div id="claude-tabs" class="tabs" role="tablist" aria-label="What Claude helps with"></div>
 					<span id="claude-model" class="model-chip"></span>
-					<button id="claude-todo" class="small quiet brief-btn" title="To do: work for this post that isn't done yet">To do<span id="claude-todo-count" class="todo-count" hidden></span></button>
+					<button id="claude-todo" class="small quiet brief-btn todo-btn" title="To do: work for this post that isn't done yet" aria-label="To do"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"></path></svg><span class="todo-label">To do</span><span id="claude-todo-count" class="todo-count" hidden></span></button>
 					<button id="claude-brief" class="small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
 				</div>
 				<div id="claude-search" class="search-row" hidden>
@@ -980,6 +980,28 @@ import { Font } from 'astro:assets';
 			.brief-btn {
 				flex-shrink: 0;
 			}
+			.todo-btn svg {
+				display: none;
+				vertical-align: -3px;
+			}
+			/* A narrow panel shows To do as a checklist icon and its count, so every tab still fits. */
+			@container (max-width: 520px) {
+				.todo-btn svg {
+					display: inline-block;
+				}
+				.todo-btn .todo-label {
+					display: none;
+				}
+				.tabs-row {
+					gap: 0.15em;
+				}
+				.tabs-row .brief-btn {
+					padding-inline: 0.3em;
+				}
+				.todo-count {
+					margin-left: 0.2em;
+				}
+			}
 			.todo-count {
 				display: inline-block;
 				min-width: 1.5em;
@@ -1102,8 +1124,8 @@ import { Font } from 'astro:assets';
 					display: inline-block;
 				}
 			}
-			/* A narrow panel keeps the tabs; each tab's tooltip still names its model. */
-			@container (max-width: 520px) {
+			/* A narrow panel keeps the tabs, To do and Brief; each tab's tooltip still names its model. */
+			@container (max-width: 680px) {
 				.tabs-row .model-chip {
 					display: none;
 				}

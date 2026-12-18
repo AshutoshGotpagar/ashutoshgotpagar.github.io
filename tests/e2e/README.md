@@ -7,7 +7,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 | `layout.test.mjs` | 30 layout and interaction checks at laptop and half-screen widths: panels, drawer, focus mode, autosave, Ctrl+J, slash menu, dialogs | none |
 | `screenshots.mjs [light\|dark\|both] [size]` | 56 screenshots: laptop, monitor, third and half widths, light and dark, to look at by eye. Runs 4 workers in parallel: 22 s, against 84 s with one | none |
 | `reload.test.mjs` | Reloading right after an edit keeps it: an applied card, an accepted Ctrl+J rewrite, an unaccepted Ctrl+J suggestion, and never a half-streamed reply. Against `fake-anthropic.mjs` | none |
-| `assistant.test.mjs` | 20 checks of the Claude panel and inline rewrite, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
+| `assistant.test.mjs` | 106 checks of the Claude panel and inline rewrite, including tabs, the brief and To do, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
 Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.
 
