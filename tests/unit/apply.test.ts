@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Fragment, Schema, type Node as PMNode } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
-import { findQuote, normQuote, plainText, replaceHit } from '../../src/writer/apply';
+import { altText, findQuote, imageAlt, normQuote, plainText, replaceHit } from '../../src/writer/apply';
 
 const schema = new Schema({
 	nodes: {
@@ -16,6 +16,8 @@ const schema = new Schema({
 		list_item: { content: 'paragraph block*', group: 'listItem' },
 		hardbreak: { inline: true, group: 'inline' },
 		image: { inline: true, group: 'inline', atom: true, attrs: { src: { default: '' }, alt: { default: '' }, title: { default: '' } } },
+		// Milkdown's image-block: an image on its own line, its size kept in the Markdown alt.
+		'image-block': { group: 'block', atom: true, attrs: { src: { default: '' }, alt: { default: null }, caption: { default: '' }, ratio: { default: 1 } } },
 		text: { group: 'inline' },
 	},
 	marks: { strong: {}, inlineCode: {} },
@@ -222,38 +224,66 @@ describe('replaceHit', () => {
 });
 
 describe('image alt text (ASH-73)', () => {
-	const gif = (alt: string) => n.image.create({ src: 'switcher.gif', alt });
-	const post = () => doc(p('Before.'), n.paragraph.create(null, [gif('1.00')]), p('After.'));
+	const block = (alt: string | null, ratio = 1) => n['image-block'].create({ src: 'switcher.gif', alt, ratio });
+	// The YouTube post: an image block with no alt text at size 1, written ![1.00](switcher.gif).
+	const post = (img = block(null)) => doc(p('Before.'), img, p('After.'));
 	const imageIn = (d: PMNode) => {
 		let found: PMNode | null = null;
 		d.descendants((x) => {
-			if (x.type.name === 'image') found = x;
+			if (x.type.name.startsWith('image')) found = x;
 		});
 		return found as PMNode | null;
 	};
 
-	test('a quote of the alt text finds the whole image', () => {
+	test("an image block's Markdown alt holds its size", () => {
+		expect(imageAlt(block(null))).toBe('1.00');
+		expect(imageAlt(block('A barn'))).toBe('A barn');
+		expect(imageAlt(block('A barn', 0.75))).toBe('A barn|0.75');
+		expect(altText('1.00')).toBe('');
+		expect(altText('A barn|0.75')).toBe('A barn');
+		expect(altText('A barn')).toBe('A barn');
+	});
+
+	test('a quote of the alt as Markdown has it finds the whole image block', () => {
 		const d = post();
 		const hit = findQuote(d, '1.00')!;
 		expect(hit).not.toBeNull();
-		expect(d.nodeAt(hit.from)?.type.name).toBe('image');
-		expect(hit.to).toBe(hit.from + 1);
+		expect(d.nodeAt(hit.from)?.type.name).toBe('image-block');
+		expect(hit.to).toBe(hit.from + d.nodeAt(hit.from)!.nodeSize);
+		expect(findQuote(post(block('A barn', 0.75)), 'A barn')).not.toBeNull();
 	});
 
-	test('image Markdown as the replacement swaps the image (what the card sent)', () => {
-		const out = apply(post(), '1.00', Fragment.from(n.paragraph.create(null, [gif('Clicking avatars to switch accounts')])))!;
-		expect(imageIn(out.doc)?.attrs.alt).toBe('Clicking avatars to switch accounts');
-		expect(outline(out.doc)).toBe('Before.\n\nAfter.');
+	test('image Markdown as the replacement sets the alt text and keeps the size (what the card sent)', () => {
+		const out = apply(post(block(null, 0.5)), '0.50', Fragment.from(block('Clicking avatars to switch accounts')))!;
+		const img = imageIn(out.doc)!;
+		expect(img.type.name).toBe('image-block');
+		expect(img.attrs.alt).toBe('Clicking avatars to switch accounts');
+		expect(img.attrs.ratio).toBe(0.5);
+		expect(img.attrs.src).toBe('switcher.gif');
+		expect(outline(out.doc)).toBe('Before.\nAfter.');
+	});
+
+	test('an inline image in the replacement works too, without carrying a size into the alt', () => {
+		const inline = n.paragraph.create(null, [n.image.create({ src: 'switcher.gif', alt: 'Clicking avatars|1.00' })]);
+		const img = imageIn(apply(post(), '1.00', Fragment.from(inline))!.doc)!;
+		expect(img.type.name).toBe('image-block');
+		expect(img.attrs.alt).toBe('Clicking avatars');
 	});
 
 	test('plain text as the replacement changes only the alt text', () => {
-		const out = apply(post(), '1.00', Fragment.from(p('Clicking avatars to switch accounts')))!;
-		const img = imageIn(out.doc)!;
+		const img = imageIn(apply(post(), '1.00', Fragment.from(p('Clicking avatars to switch accounts')))!.doc)!;
 		expect(img.attrs.alt).toBe('Clicking avatars to switch accounts');
 		expect(img.attrs.src).toBe('switcher.gif');
 	});
 
-	test('undo finds the image again by its new alt text', () => {
+	test('inline images are found by their alt text as well', () => {
+		const d = doc(n.paragraph.create(null, [schema.text('See '), n.image.create({ src: 'x.png', alt: 'the menu' }), schema.text(' here.')]));
+		const img = imageIn(apply(d, 'the menu', Fragment.from(p('The account menu')))!.doc)!;
+		expect(img.type.name).toBe('image');
+		expect(img.attrs.alt).toBe('The account menu');
+	});
+
+	test('undo finds the image again by its new alt and restores it', () => {
 		const d = post();
 		const out = apply(d, '1.00', Fragment.from(p('New alt')))!;
 		expect(plainText(out.doc, out.res.from, out.res.to)).toBe('New alt');
@@ -262,8 +292,9 @@ describe('image alt text (ASH-73)', () => {
 		expect(tr.doc.eq(d)).toBe(true);
 	});
 
-	test('text around an image is still found', () => {
+	test('text around an image is still found, and quotes still run across blocks', () => {
 		expect(findQuote(post(), 'Before.')).not.toBeNull();
 		expect(findQuote(post(), 'After.')).not.toBeNull();
+		expect(findQuote(doc(p('One.'), p('Two.')), 'One.\nTwo.')).not.toBeNull();
 	});
 });

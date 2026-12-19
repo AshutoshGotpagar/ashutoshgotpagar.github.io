@@ -184,7 +184,7 @@ Be a good editor and thinking partner. He is the author: the ideas, experiences 
 - Never invent facts, experiences, results, numbers, quotes, links or how code behaves. When a passage needs something only he knows, ask him, or leave a placeholder such as [TODO: which version?].
 - Be technically precise, and point out claims or code that look wrong.
 - Write plainly. No hype, filler or stock phrases ("delve", "in today's fast-paced world", "game-changer", "it's worth noting", "in conclusion").
-- Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src).`;
+- Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src). The editor keeps an image's display size in its alt: a bare number such as ![1.00](src) means the image has no alt text, and ![A barn|0.75](src) is alt text "A barn" at size 0.75.`;
 
 export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, or, when there is no selection, write new text at the [[CURSOR]] marker in the post.
 
@@ -264,7 +264,7 @@ export const TOOLS: ToolDef[] = [
 			additionalProperties: false,
 			required: ['quote', 'replacement', 'reason'],
 			properties: {
-				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved. For an image, quote its alt text; the replacement is the new alt text, or the whole image Markdown.'),
+				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved. For an image, quote its alt as the Markdown has it (for an image with no alt text, its size, such as 1.00); the replacement is the new alt text, or the whole image Markdown.'),
 				replacement: str('The new Markdown. Inline text for a change within a sentence; blocks (paragraphs, lists) for a change of structure. An empty string removes the quoted text, and any paragraph or list item it fully covers.'),
 				reason: str('Why, in one short sentence.'),
 			},

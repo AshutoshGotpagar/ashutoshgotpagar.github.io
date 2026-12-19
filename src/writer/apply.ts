@@ -14,6 +14,9 @@
 //   - blocks over part of a block: inserted the way a paste would be, splitting the block.
 import { Fragment, Slice, type Node as PMNode, type ResolvedPos } from '@milkdown/kit/prose/model';
 import type { Transaction } from '@milkdown/kit/prose/state';
+import { altText } from './check';
+
+export { altText };
 
 export interface Hit {
 	from: number;
@@ -77,16 +80,26 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 		text += c;
 		map.push(pos);
 	};
+	// An image is one node: its alt text, as the Markdown file has it, is searchable, and a
+	// match in it covers the whole image (every character maps to the image's position).
+	const pushImage = (node: PMNode, pos: number) => {
+		const alt = imageAlt(node);
+		if (!alt) return push('￼', pos);
+		for (const c of alt) push(normChar(c), pos);
+	};
 	doc.descendants((node, pos) => {
+		if (isImage(node) && node.isBlock) {
+			if (text) push(' ', pos);
+			pushImage(node, pos);
+			return false;
+		}
 		if (!node.isTextblock) return true;
 		if (text) push(' ', pos); // between blocks
 		node.forEach((child, offset) => {
 			const start = pos + 1 + offset;
 			if (child.isText) for (let i = 0; i < child.text!.length; i++) push(normChar(child.text![i]), start + i);
-			else if (isImage(child) && child.attrs.alt) {
-				// An image is one node: its alt text is searchable, and a match in it covers the whole image.
-				for (const c of String(child.attrs.alt)) push(normChar(c), start);
-			} else push(child.type.name.includes('break') ? ' ' : '￼', start);
+			else if (isImage(child)) pushImage(child, start);
+			else push(child.type.name.includes('break') ? ' ' : '￼', start);
 		});
 		return false;
 	});
@@ -103,28 +116,68 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 	return null;
 }
 
-const isImage = (n: PMNode) => n.type.name === 'image';
+// Images: an inline `image`, or the editor's `image-block` (an image on its own line), which keeps
+// its display size in the Markdown alt: `![1.00](src)` is no alt text at size 1, `![A barn|0.75](src)`
+// is alt text "A barn" at 0.75 (Milkdown's image-block/alt.ts).
+const isImage = (n: PMNode) => n.type.name === 'image' || n.type.name === 'image-block';
 
-/** Plain text of a range, blocks separated by newlines: what a card inserted, to find it again. Images count as their alt text. */
+const sizeOf = (ratio: unknown) => {
+	const r = Number(ratio);
+	return Number.isFinite(r) && r > 0 ? r.toFixed(2) : '1.00';
+};
+
+/** An image's alt as the Markdown file has it: what Claude reads and quotes. */
+export function imageAlt(node: PMNode) {
+	const alt = node.attrs.alt == null ? null : String(node.attrs.alt);
+	if (node.type.name !== 'image-block') return alt ?? '';
+	const size = sizeOf(node.attrs.ratio);
+	if (alt === null) return size;
+	return size === '1.00' ? alt : `${alt}|${size}`;
+}
+
+
+/** Plain text of a range, blocks separated by newlines: what a card inserted, to find it again. Images count as their alt. */
 export function plainText(doc: PMNode, from: number, to: number) {
-	return doc.textBetween(from, to, '\n', (leaf) => (isImage(leaf) ? String(leaf.attrs.alt ?? '') : ' '));
+	return doc.textBetween(from, to, '\n', (leaf) => (isImage(leaf) ? imageAlt(leaf) : ' '));
 }
 
 /** The image node a hit covers exactly, if that's all it covers. */
 function imageAt(doc: PMNode, hit: Hit) {
-	if (hit.to !== hit.from + 1) return null;
 	const node = doc.nodeAt(hit.from);
-	return node && isImage(node) ? node : null;
+	return node && isImage(node) && hit.to === hit.from + node.nodeSize ? node : null;
 }
 
-/** True when a fragment holds an image anywhere. */
-function hasImage(frag: Fragment) {
-	let found = false;
+/** The first image in a fragment. */
+function firstImage(frag: Fragment) {
+	let found: PMNode | null = null;
 	frag.descendants((n) => {
-		if (isImage(n)) found = true;
+		if (!found && isImage(n)) found = n;
 		return !found;
 	});
-	return found;
+	return found as PMNode | null;
+}
+
+/**
+ * New attributes for an image a card replaces: from the image in the replacement (its alt and
+ * src), or from plain text (the alt only). The image keeps its type, and its size unless the
+ * replacement sets one.
+ */
+function imageAttrs(image: PMNode, content: Fragment): Record<string, unknown> | null {
+	const block = image.type.name === 'image-block';
+	const next = firstImage(content);
+	if (next) {
+		let alt: string | null = next.attrs.alt == null ? null : String(next.attrs.alt);
+		if (block && next.type.name !== 'image-block' && alt !== null) alt = altText(alt) || null;
+		if (!block && alt === null) alt = '';
+		const attrs: Record<string, unknown> = { ...image.attrs, src: next.attrs.src || image.attrs.src, alt };
+		if (block && next.type.name === 'image-block') {
+			if (Number(next.attrs.ratio) !== 1) attrs.ratio = next.attrs.ratio;
+			if (next.attrs.caption) attrs.caption = next.attrs.caption;
+		}
+		return attrs;
+	}
+	const alt = content.textBetween(0, content.size, ' ', ' ').replace(/\s+/g, ' ').trim();
+	return alt ? { ...image.attrs, alt } : null;
 }
 
 /** True when nothing but whitespace lies between the hit and the edges of its first and last textblocks. */
@@ -206,14 +259,12 @@ export function replaceHit(tr: Transaction, hit: Hit, content: Fragment): Applie
 		return { from: map.map(from, -1), to: map.map(to, 1), original: doc.slice(from, to).content };
 	};
 	try {
-		// Plain text over a whole image (a quote of its alt text): change the alt text, keep the image.
+		// A quote of an image's alt: change the image's alt (and src, if the replacement is an image), keep the image.
 		const image = imageAt(doc, hit);
-		if (image && content.size && !hasImage(content)) {
-			const alt = content.textBetween(0, content.size, ' ', ' ').replace(/\s+/g, ' ').trim();
-			if (alt) {
-				tr.setNodeMarkup(hit.from, undefined, { ...image.attrs, alt });
-				return done(hit.from, hit.to);
-			}
+		const attrs = image && content.size ? imageAttrs(image, content) : null;
+		if (attrs) {
+			tr.setNodeMarkup(hit.from, undefined, attrs);
+			return done(hit.from, hit.to);
 		}
 		// Remove.
 		if (content.size === 0) {
