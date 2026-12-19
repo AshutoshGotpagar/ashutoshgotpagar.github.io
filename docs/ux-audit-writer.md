@@ -85,9 +85,9 @@ Each finding names the sub-issue of ASH-58 that fixes it.
 3. **The space below the conversation grows with each feature.** In a Review tab, quick check, chips, composer and shortcut line take 162 px of 750 (22%). In Publish check, with To do open, they take 244 px (33%). At third width with To do, they take 285 px. The conversation gets what's left.
     - **Fix:** ASH-63 cut it to 133 px in Review and 183 px in Publish check. Still open: ASH-66 (a shortcut line you can dismiss), and the To do list in Publish check, which should collapse once it's been read.
 4. **A review with five cards is more than two screens long.** Each card has a label row, a quoted or diffed block, a reason and three full-size buttons, 135 to 185 px each. A dismissed card still takes about 100 px.
-    - **Fix:** ASH-64. Compact cards, and applied or dismissed cards collapsed to one line.
+    - **Status:** Fixed in ASH-64 (decision 0020). Open cards are 75 to 120 px; applied and dismissed cards are one line of about 30 px. Five cards and their header take 464 of 596 px at laptop size.
 5. **"Apply all 2 edits" sits in the middle of the cards,** after the edits and before the notes. It reads like part of the third card. Nothing says how many suggestions there are in all, and there's no way to step through them.
-    - **Fix:** ASH-64. A group header ("5 suggestions · Apply all · Review one by one") and review mode.
+    - **Status:** Fixed in ASH-64. A header before the reply's first card ("5 suggestions · Apply all 3 edits · Review one by one"), review mode with J, K, A, D and Esc, and clicking a marked passage finds its card.
 6. **Activity pushes the answer down.** Four "· Read …" and "· Searched …" lines take 130 px before the review's first word. Brief notes are separate dashed boxes, one per section.
     - **Fix:** ASH-65. "Looked at 4 sources ▸" and "Noted 2 things in the brief ▸".
 7. **An error looks like activity.** It's a grey "·" line with the raw API text, for example "Claude API error 400: 400 Fake error… (path: /v1/messages, type: invalid_request_error)". Retry is only in the message's hover actions.
@@ -104,7 +104,7 @@ Each finding names the sub-issue of ASH-58 that fixes it.
 11. **The model chip is hidden at laptop size** since ASH-61 (below 680 px of panel). The model now shows only in each tab's tooltip.
     - **Status:** Fixed in ASH-63. The model is in the ⋯ menu's first line and in the meter's hover text.
 12. **A dismissed card's header is spread across the card.** "Note", "Dismissed", "Save for later" and "Don't suggest again" are spaced out by `justify-content: space-between`, so they read as four separate things.
-    - **Fix:** ASH-64. The collapsed one-line card puts the status and its two links together.
+    - **Status:** Fixed in ASH-64. The collapsed one-line card puts the status and its two links together.
 13. **A message's Edit, Retry and Copy actions overlap the reply above** when they appear, at every size.
     - **Fix:** ASH-65.
 14. **Tabs have no badges.** Only a dot marks a tab with a conversation, and nothing marks a reply that finished in another tab.
