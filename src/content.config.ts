@@ -22,6 +22,8 @@ const blog = defineCollection({
 			// Where an unpublished post is: an idea, or ready to publish. No key means a draft being
 			// written. Both keep `draft: true` (decision 0018, src/lib/status.ts).
 			status: z.enum(STORED).optional(),
+			// Archived posts are set aside in /write: listed only under Archived, still unpublished (decision 0019).
+			archived: z.boolean().optional(),
 		}),
 });
 

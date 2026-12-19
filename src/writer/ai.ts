@@ -553,8 +553,13 @@ export class Assistant {
 	}
 
 	/** Deletes every conversation, archive, brief and source of a post (tests clean up with this). */
+	/** Whether a reply is running in any of the post's tabs. */
+	answering(slug: string) {
+		return [...this.busy].some((k) => k.startsWith(`${slug}:`));
+	}
+
 	async clear(slug: string) {
-		if ([...this.busy].some((k) => k.startsWith(`${slug}:`))) throw new HttpError(409, 'Claude is still answering.');
+		if (this.answering(slug)) throw new HttpError(409, 'Claude is still answering.');
 		await rm(this.postDir(slug), { recursive: true, force: true });
 		await rm(path.join(this.dir, `${slug}.json`), { force: true });
 		await this.notes.removeBrief(slug);

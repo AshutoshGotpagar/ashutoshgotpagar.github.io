@@ -13,6 +13,7 @@ import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
 import { ApiBackend } from './api-backend';
 import { ClaudeCodeBackend } from './claude-code';
 import { HttpError, Posts, assertSlug } from './posts';
+import { TRASH_DAYS, Trash } from './trash';
 
 const run = promisify(execFile);
 const MAX_BODY = 25 * 1024 * 1024;
@@ -54,6 +55,10 @@ export default function writer(): AstroIntegration {
 						send(res, status, { error: err?.message ?? String(err) });
 					});
 				});
+				new Trash(root, posts)
+					.purge()
+					.then((n) => n && logger.info(`Cleared ${n} post(s) deleted more than ${TRASH_DAYS} days ago from the trash`))
+					.catch((err) => logger.warn(`Couldn't clear old posts from the trash: ${err?.message ?? err}`));
 				logger.info('Writing page ready at /write');
 			},
 		},
@@ -134,6 +139,22 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			}
 			return send(res, 200, { ok: true });
 		}
+
+		// Delete moves an unpublished post and everything that belongs to it to the trash for
+		// 30 days (ASH-78, decision 0019). Archive is PUT /post with data.archived.
+		case 'DELETE /post': {
+			const s = slug();
+			if (ai.answering(s)) throw new HttpError(409, 'Claude is still answering in this post. Wait, or press Stop, then delete it.');
+			const file = posts.file(s);
+			const tracked = !!file && (await run('git', ['ls-files', '--error-unmatch', '--', path.relative(root, file)], { cwd: root }).then(() => true, () => false));
+			return send(res, 200, await new Trash(root, posts).delete(s, tracked));
+		}
+
+		case 'GET /trash':
+			return send(res, 200, await new Trash(root, posts).list());
+
+		case 'POST /trash/restore':
+			return send(res, 200, await new Trash(root, posts).restore(url.searchParams.get('id') ?? ''));
 
 		case 'POST /new': {
 			const { title, description, plannedDate, status } = JSON.parse((await readBody(req)).toString('utf8'));

@@ -22,6 +22,8 @@ export interface PostData {
 	draft: boolean;
 	/** Idea, Draft, Ready or Published, from `draft` and `status` (decision 0018). */
 	status: PostStatus;
+	/** Set aside in /write (decision 0019). Only unpublished posts can be archived. */
+	archived: boolean;
 }
 
 export interface PostSummary extends PostData {
@@ -120,6 +122,7 @@ export class Posts {
 				plannedDate: dateString(fm.plannedDate),
 				draft: fm.draft === true,
 				status: postStatus(fm),
+				archived: fm.archived === true,
 			},
 			body,
 			ext: path.extname(file),
@@ -143,6 +146,11 @@ export class Posts {
 			if (data.status === 'draft') doc.delete('status');
 			else doc.set('status', data.status);
 		}
+		if (data.archived !== undefined) {
+			if (doc.get('draft') !== true) throw new HttpError(409, `"${slug}" is published, so it can't be archived.`);
+			if (data.archived) doc.set('archived', true);
+			else doc.delete('archived');
+		}
 		if (data.title !== undefined) doc.set('title', String(data.title));
 		if (data.description !== undefined) doc.set('description', String(data.description));
 		if (data.pubDate !== undefined && isDate(data.pubDate)) doc.set('pubDate', data.pubDate);
@@ -152,7 +160,10 @@ export class Posts {
 		}
 		if (data.draft !== undefined) {
 			doc.set('draft', Boolean(data.draft));
-			if (!data.draft) doc.delete('status');
+			if (!data.draft) {
+				doc.delete('status');
+				doc.delete('archived');
+			}
 		}
 		const text = `---\n${doc.toString()}---\n\n${(body ?? current.body).replace(/^\s+/, '')}`;
 		await fs.writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
