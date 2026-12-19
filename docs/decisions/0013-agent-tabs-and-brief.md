@@ -1,6 +1,6 @@
 # 0013. Agents in tabs, sharing a brief instead of a conversation
 
-- **Status:** Accepted
+- **Status:** Accepted. Tab models checked on a real draft in 0026
 - **Date:** 2026-12-17
 - **Issue:** ASH-54
 

@@ -26,7 +26,7 @@ This folder records why the project is the way it is, so that settled questions 
 | [0010](decisions/0010-assistant-web-search.md) | Let the writing assistant search the web | Accepted |
 | [0011](decisions/0011-compact-long-chats.md) | Compact long chats the way Claude Code does, and show the context size | Accepted |
 | [0012](decisions/0012-replies-survive-and-rewind.md) | Replies run on their own, and messages can be edited by branching the session | Accepted |
-| [0013](decisions/0013-agent-tabs-and-brief.md) | Agents in tabs, sharing a brief instead of a conversation | Accepted |
+| [0013](decisions/0013-agent-tabs-and-brief.md) | Agents in tabs, sharing a brief instead of a conversation | Accepted. Tab models checked in 0026 |
 | [0014](decisions/0014-answer-the-ask-and-full-review.md) | Answer the way he asked; a full review from every angle; Dismiss means "not now" | Accepted |
 | [0015](decisions/0015-to-do-in-the-brief.md) | A To do section in the brief, for work agreed for later | Accepted. Placement of To do amended by 0016; ticked items kept in Done (ASH-72) |
 | [0016](decisions/0016-panel-header-menu.md) | The panel header holds what's shared; one menu for the rest; starters belong to their tab | Accepted |
@@ -39,3 +39,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0023](decisions/0023-delete-forever-only-in-trash.md) | Permanent delete lives only in the trash | Accepted |
 | [0024](decisions/0024-quieter-messages.md) | A turn's activity and notes are one line each; errors sit in the chat; the chat redraws only what changed | Accepted |
 | [0025](decisions/0025-version-history.md) | Version history: a snapshot of the replaced text every few minutes and before big cuts, the last 50 plus one a day and every published version, and Restore that keeps what it replaces | Accepted |
+| [0026](decisions/0026-tab-models-checked.md) | Chat, Outline, Draft and Review stay on Opus after a test on a real draft | Accepted |
