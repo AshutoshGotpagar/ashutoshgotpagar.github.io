@@ -110,6 +110,8 @@ export function createAssistant(host: Host) {
 	const jumpBtn = $<HTMLButtonElement>('claude-jump');
 	let ready: boolean | null = null;
 	let selection = '';
+	/** Review mode (ASH-64): the cards being stepped through, in order, and which one is current. */
+	let review: { ids: string[]; at: number } | null = null;
 	/** How to undo cards applied in this session: the post before and after, and what changed. */
 	const undos = new Map<string, { before: PMNode; after: PMNode; at: number; inserted: string; original: Fragment }>();
 
@@ -158,12 +160,12 @@ export function createAssistant(host: Host) {
 				if (!card || card.status !== 'open' || !quoteOf(card)) continue;
 				const hit = findQuote(view.state.doc, quoteOf(card));
 				el.classList.toggle('outdated', !hit);
-				const apply = el.querySelector<HTMLButtonElement>('.card-actions button.primary');
-				if (apply) {
+				const apply = el.querySelector<HTMLButtonElement>('.card-actions [data-act=apply]');
+				if (apply && card.tool !== 'comment') {
 					apply.disabled = !hit;
 					apply.title = hit ? '' : "This passage isn't in the post anymore.";
 				}
-				const show = [...el.querySelectorAll<HTMLButtonElement>('.card-actions button')].find((b) => b.textContent === 'Show');
+				const show = el.querySelector<HTMLButtonElement>('.card-actions [data-act=show]');
 				if (show) show.disabled = !hit;
 				if (hit && visible) {
 					const r = rangeFor(view, hit.from, hit.to);
@@ -182,8 +184,9 @@ export function createAssistant(host: Host) {
 		marksTimer = window.setTimeout(refreshMarks, 150);
 	};
 
-	/** Pointing at a card lights up its passage in the post. */
+	/** Pointing at a card lights up its passage in the post. In review mode, the current card's stays lit. */
 	function focusPassage(card: Card | null) {
+		card ??= review ? reviewCard() : null;
 		if (!card) return setMark('claude-focus', []);
 		const r = withView((view) => {
 			const hit = findQuote(view.state.doc, card.input.quote ?? card.input.after ?? '');
@@ -304,6 +307,14 @@ export function createAssistant(host: Host) {
 			layout.setPane(null);
 			backBtn.hidden = false;
 		}
+		scrollPost(view, from, to, true);
+	}
+
+	/**
+	 * Scrolls the editor so a passage sits in the middle (or, if tall, shows from its start).
+	 * `flash`: briefly highlights it, for Show.
+	 */
+	function scrollPost(view: EditorView, from: number, to: number, flash = false) {
 		// After the layout settles (the panel may just have moved), measure and scroll.
 		requestAnimationFrame(() =>
 			requestAnimationFrame(() => {
@@ -319,12 +330,24 @@ export function createAssistant(host: Host) {
 						: top - (box.top + sticky + room * 0.2); // tall: show it from its start
 				const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 				scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + y), behavior: reduce ? 'auto' : 'smooth' });
+				if (!flash) return;
 				const r = rangeFor(view, from, to);
 				setMark('claude-flash', r ? [r] : []);
 				clearTimeout(flashTimer);
 				flashTimer = window.setTimeout(() => setMark('claude-flash', []), 1600);
 			}),
 		);
+	}
+
+	/** Review mode: shows a card's passage in the post, without moving the cursor or the focus. */
+	function peek(card: Card, scroll = true) {
+		const r = withView((view) => {
+			const hit = findQuote(view.state.doc, card.input.quote ?? card.input.after ?? '');
+			if (!hit) return null;
+			if (scroll) scrollPost(view, hit.from, hit.to);
+			return rangeFor(view, hit.from, hit.to);
+		});
+		setMark('claude-focus', r ? [r] : []);
 	}
 
 	// ----- context meter: what the next message sends -----
@@ -682,6 +705,7 @@ export function createAssistant(host: Host) {
 		following?.abort();
 		following = null;
 		setBusy(false);
+		endReview();
 		mode = next;
 		unseen.delete(mode);
 		const slug = host.slug();
@@ -766,7 +790,8 @@ export function createAssistant(host: Host) {
 		const lastMine = items.findLastIndex((it) => it.kind === 'user');
 		const els = items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine }));
 		log.replaceChildren(...els);
-		if (!busy) addApplyAll(els);
+		renderGroups();
+		if (review) paintReview(false);
 		scheduleMarks();
 		if (busy) log.append(working);
 		intro.hidden = items.length > 0;
@@ -776,31 +801,215 @@ export function createAssistant(host: Host) {
 		else log.scrollTop = keep;
 	}
 
-	/** After a reply with two or more open edits that still fit, an "Apply all" bar. */
-	function addApplyAll(els: HTMLElement[]) {
-		let start = 0;
-		for (let i = 0; i <= items.length; i++) {
-			if (i < items.length && items[i].kind !== 'user') continue;
-			const cards = items
-				.slice(start, i)
-				.filter((it): it is Card => it.kind === 'card' && it.tool === 'suggest_edit' && it.status === 'open')
-				.filter((c) => withView((view) => findQuote(view.state.doc, c.input.quote)));
-			if (cards.length >= 2) {
-				const bar = document.createElement('div');
-				bar.className = 'apply-all';
+	/** Each reply's cards: everything between two of his messages. */
+	function replies(): Card[][] {
+		const out: Card[][] = [];
+		let cur: Card[] = [];
+		for (const it of items) {
+			if (it.kind === 'user') {
+				if (cur.length) out.push(cur);
+				cur = [];
+			} else if (it.kind === 'card') cur.push(it);
+		}
+		if (cur.length) out.push(cur);
+		return out;
+	}
+
+	/**
+	 * Before the cards of a reply with two or more: "5 suggestions · Apply all 3 edits · Review one
+	 * by one". Gone once every card in it is handled.
+	 */
+	function renderGroups() {
+		log.querySelectorAll('.card-group').forEach((g) => g.remove());
+		if (busy) return;
+		for (const cards of replies()) {
+			const open = cards.filter((c) => c.status === 'open');
+			const first = cardEl(cards[0]);
+			if (cards.length < 2 || !open.length || !first) continue;
+			const edits = open.filter((c) => c.tool === 'suggest_edit' && canApply(c));
+			const bar = document.createElement('div');
+			bar.className = 'card-group';
+			const count = document.createElement('span');
+			count.className = 'card-count';
+			count.textContent = `${cards.length} suggestions${open.length < cards.length ? ` · ${open.length} open` : ''}`;
+			bar.append(count);
+			const button = (act: string, label: string, title: string, fn: () => void, primary = false) => {
 				const b = document.createElement('button');
 				b.type = 'button';
-				b.className = 'primary';
-				b.textContent = `Apply all ${cards.length} edits`;
-				b.addEventListener('click', () => applyAll(cards));
-				const note = document.createElement('span');
-				note.textContent = 'Each one can be undone on its card.';
-				bar.append(b, note);
-				els[items.lastIndexOf(cards.at(-1)!)].after(bar);
-			}
-			start = i + 1;
+				b.dataset.act = act;
+				b.className = primary ? 'primary small' : 'small';
+				b.textContent = label;
+				b.title = title;
+				b.addEventListener('click', fn);
+				bar.append(b);
+			};
+			if (edits.length >= 2) button('apply-all', `Apply all ${edits.length} edits`, 'Each one can be undone on its card.', () => applyAll(edits), true);
+			button('review', 'Review one by one', 'Step through them: J and K move, A applies, D dismisses, Esc stops.', () => startReview(open));
+			first.before(bar);
 		}
 	}
+
+	// ----- review mode: step through a reply's suggestions, one at a time (ASH-64) -----
+
+	const reviewBar = $('claude-review');
+	const reviewPos = $('claude-review-pos');
+	const reviewApply = $<HTMLButtonElement>('claude-review-apply');
+	const reviewDismiss = $<HTMLButtonElement>('claude-review-dismiss');
+	const reviewCard = () => (review ? cardById(review.ids[review.at]) : null);
+	const smooth = (): ScrollBehavior => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
+	function startReview(cards: Card[]) {
+		if (!cards.length) return;
+		review = { ids: cards.map((c) => c.id), at: 0 };
+		pane.classList.add('reviewing');
+		reviewBar.hidden = false;
+		paintReview();
+		reviewBar.focus();
+	}
+
+	function endReview() {
+		if (!review) return;
+		review = null;
+		pane.classList.remove('reviewing');
+		reviewBar.hidden = true;
+		log.querySelectorAll('.card.current').forEach((c) => c.classList.remove('current'));
+		setMark('claude-focus', []);
+	}
+
+	/**
+	 * Marks the current card and fills in the bar. `move`: also scroll the chat to the card and
+	 * the post to its passage (`scrollPost: false` when he just clicked that passage).
+	 */
+	function paintReview(move = true, scrollPost = true) {
+		if (!review) return;
+		const card = reviewCard();
+		if (!card) return endReview();
+		log.querySelectorAll('.card.current').forEach((c) => c.classList.remove('current'));
+		const el = cardEl(card);
+		el?.classList.add('current');
+		const open = card.status === 'open';
+		reviewPos.textContent = `Suggestion ${review.at + 1} of ${review.ids.length}${open ? '' : ` · ${statusLabel(card)}`}`;
+		const removing = card.tool === 'suggest_edit' && !String(card.input.replacement ?? '').trim();
+		reviewApply.textContent =
+			card.tool === 'comment' ? 'Done' : card.tool === 'insert_text' ? (card.input.after ? 'Insert' : 'Add') : removing ? 'Remove' : 'Apply';
+		reviewApply.disabled = !open || !canApply(card);
+		reviewApply.title = card.tool === 'set_field' ? 'Pick one of the options on the card.' : open && !canApply(card) ? "This passage isn't in the post anymore." : 'A';
+		reviewDismiss.disabled = !open;
+		if (!move) return;
+		el?.scrollIntoView({ block: 'nearest', behavior: smooth() });
+		peek(card, scrollPost);
+	}
+
+	function stepReview(by: number) {
+		if (!review) return;
+		const n = review.ids.length;
+		review.at = (review.at + by + n) % n;
+		paintReview();
+	}
+
+	/** Applies or dismisses the current card, then moves on to the next one still open. */
+	function actOnReview(what: 'apply' | 'dismiss') {
+		const card = reviewCard();
+		if (!review || !card || card.status !== 'open') return;
+		if (what === 'dismiss') dismissCard(card);
+		else if (!canApply(card)) return host.toast(card.tool === 'set_field' ? 'Pick one of the options on the card.' : "This passage isn't in the post anymore.", true);
+		else if (card.tool === 'suggest_edit') applyEdit(card);
+		else if (card.tool === 'insert_text') applyInsert(card);
+		else setStatus(card, 'applied');
+		if (card.status === 'open') return; // it couldn't be applied; a toast says why
+		const n = review.ids.length;
+		for (let k = 1; k < n; k++) {
+			const i = (review.at + k) % n;
+			if (cardById(review.ids[i])?.status === 'open') {
+				review.at = i;
+				paintReview();
+				reviewBar.focus();
+				return;
+			}
+		}
+		endReview();
+		host.toast(n === 1 ? 'That was the only suggestion.' : `That's all ${n} suggestions.`);
+		input.focus();
+	}
+
+	$('claude-review-prev').addEventListener('click', () => stepReview(-1));
+	$('claude-review-next').addEventListener('click', () => stepReview(1));
+	reviewApply.addEventListener('click', () => actOnReview('apply'));
+	reviewDismiss.addEventListener('click', () => actOnReview('dismiss'));
+	$('claude-review-close').addEventListener('click', () => {
+		endReview();
+		input.focus();
+	});
+	// J, K, A, D and Esc, wherever he is, unless he's typing. Capture, so Esc leaves review
+	// before anything else (in a narrow window, layout.ts would close the panel).
+	window.addEventListener(
+		'keydown',
+		(e) => {
+			if (!review || e.ctrlKey || e.metaKey || e.altKey) return;
+			const t = e.target as HTMLElement | null;
+			if (t?.closest?.('input, textarea, select, [contenteditable="true"], dialog, .overlay, [role="menu"]')) return;
+			const run: Record<string, () => void> = {
+				j: () => stepReview(1),
+				k: () => stepReview(-1),
+				a: () => actOnReview('apply'),
+				d: () => actOnReview('dismiss'),
+				escape: () => {
+					endReview();
+					input.focus();
+				},
+			};
+			const fn = run[e.key.toLowerCase()];
+			if (!fn || (e.shiftKey && e.key !== 'Escape')) return;
+			e.preventDefault();
+			e.stopPropagation();
+			fn();
+		},
+		true,
+	);
+
+	// ----- from the post to the card -----
+
+	/** The open card whose marked passage holds `pos`; the smallest, if passages overlap. */
+	function cardAt(view: EditorView, pos: number): Card | null {
+		let best: Card | null = null;
+		let size = Infinity;
+		for (const el of log.querySelectorAll<HTMLElement>('.card.open[data-id]')) {
+			const card = cardById(el.dataset.id!);
+			if (!card || !quoteOf(card)) continue;
+			const hit = findQuote(view.state.doc, quoteOf(card));
+			if (hit && hit.from <= pos && pos <= hit.to && hit.to - hit.from < size) {
+				best = card;
+				size = hit.to - hit.from;
+			}
+		}
+		return best;
+	}
+
+	/** Scrolls the chat to a card and flashes it; in review mode, makes it the current one. */
+	function locate(card: Card) {
+		const el = cardEl(card);
+		if (!el) return;
+		const i = review?.ids.indexOf(card.id) ?? -1;
+		if (review && i >= 0) {
+			review.at = i;
+			paintReview(true, false);
+		} else el.scrollIntoView({ block: 'center', behavior: smooth() });
+		el.classList.remove('located');
+		void el.offsetWidth; // restart the flash
+		el.classList.add('located');
+		window.setTimeout(() => el.classList.remove('located'), 1600);
+	}
+
+	// Clicking a marked passage in the post (with the panel open) finds its card.
+	document.addEventListener('click', (e) => {
+		if (layout.pane() !== 'claude' || !(e.target as Element | null)?.closest?.('#editor .ProseMirror')) return;
+		withView((view) => {
+			if (!view.state.selection.empty) return; // he's selecting text, not pointing
+			const at = view.posAtCoords({ left: e.clientX, top: e.clientY });
+			const card = at && cardAt(view, at.pos);
+			if (card) locate(card);
+		});
+	});
 
 	function nearBottom() {
 		return log.scrollHeight - log.scrollTop - log.clientHeight < 48;
@@ -913,54 +1122,51 @@ export function createAssistant(host: Host) {
 
 	// ----- cards -----
 
+	/** Small icons for the cards' secondary actions. */
+	const ICONS: Record<string, string> = {
+		show: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+		dismiss: '<path d="M6 6l12 12M18 6 6 18"/>',
+		copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+	};
+
+	/** What a card is about, on one line: for collapsed cards. */
+	function cardSummary(card: Card): string {
+		const x = card.input;
+		const one = (s: unknown) => plainMarkdown(String(s ?? '')).replace(/\s+/g, ' ');
+		switch (card.tool) {
+			case 'suggest_edit':
+				return String(x.replacement ?? '').trim() ? `${one(x.quote)} → ${one(x.replacement)}` : `Remove “${one(x.quote)}”`;
+			case 'comment':
+				return `“${one(x.quote)}”: ${one(x.note)}`;
+			case 'insert_text':
+				return `${x.after ? `After “${one(x.after)}”` : 'At the end'}: ${one(x.markdown)}`;
+			case 'set_field':
+				return `${x.field === 'title' ? 'Title' : 'Description'}${card.value ? `: “${card.value}”` : ' options'}`;
+		}
+		return card.tool;
+	}
+
+	function statusLabel(card: Card) {
+		if (card.status === 'applied') return card.tool === 'comment' ? 'Done' : 'Applied';
+		if (card.kept) return 'Kept yours';
+		return card.rejected ? 'Dismissed · not again' : card.later ? 'Dismissed · in To do' : 'Dismissed';
+	}
+
+	/**
+	 * A suggestion from Claude (ASH-64). Open cards are compact: the change itself, then one line
+	 * with what kind of card it is, the reason, and the actions. Applied and dismissed cards
+	 * collapse to one line that opens the card again.
+	 */
 	function renderCard(card: Card): HTMLElement {
 		const el = document.createElement('div');
 		el.className = `card ${card.tool} ${card.status}`;
 		el.dataset.id = card.id;
-		if (card.status === 'open' && (card.input.quote || card.input.after)) {
+		const open = card.status === 'open';
+		if (open && (card.input.quote || card.input.after)) {
 			el.addEventListener('mouseenter', () => focusPassage(card));
 			el.addEventListener('mouseleave', () => focusPassage(null));
 		}
 		const { input: x } = card;
-		const head = (label: string) => {
-			const h = document.createElement('div');
-			h.className = 'card-head';
-			h.textContent = label;
-			if (card.status !== 'open') {
-				const s = document.createElement('span');
-				s.className = 'card-status';
-				s.textContent =
-					card.status === 'applied'
-						? card.tool === 'comment'
-							? 'Done'
-							: 'Applied'
-						: card.kept
-							? 'Kept yours'
-							: card.rejected
-							? 'Dismissed · not again'
-							: card.later
-								? 'Dismissed · in To do'
-								: 'Dismissed';
-				h.append(s);
-				// Dismissing only hides a card. Keeping it for later, or never seeing it again, are separate choices.
-				if (card.status === 'dismissed' && !card.rejected && !card.later && !card.kept) {
-					const link = (label: string, title: string, fn: () => void) => {
-						const b = document.createElement('button');
-						b.type = 'button';
-						b.className = 'card-never';
-						b.textContent = label;
-						b.title = title;
-						b.addEventListener('click', fn);
-						h.append(b);
-					};
-					link('Save for later', "Adds this to To do, so you don't lose it. Every tab sees it.", () => setStatus(card, 'dismissed', { later: true }));
-					link("Don't suggest again", 'Adds this to Rejected in the brief, so no tab suggests it again. You can remove it there.', () =>
-						setStatus(card, 'dismissed', { reject: true }),
-					);
-				}
-			}
-			return h;
-		};
 		const para = (cls: string, text: string, html = false) => {
 			const p = document.createElement('div');
 			p.className = cls;
@@ -968,57 +1174,77 @@ export function createAssistant(host: Host) {
 			else p.textContent = text;
 			return p;
 		};
+		const body = document.createElement('div');
+		body.className = 'card-body';
 		const actions = document.createElement('div');
 		actions.className = 'card-actions';
-		const button = (label: string, fn: () => void, primary = false) => {
+		/** `act` names a button for the code and the tests, whatever its label says. */
+		const button = (act: string, label: string, fn: () => void, primary = false) => {
 			const b = document.createElement('button');
 			b.type = 'button';
+			b.dataset.act = act;
 			b.textContent = label;
-			if (primary) b.className = 'primary';
+			b.className = primary ? 'primary small' : 'small';
 			b.addEventListener('click', fn);
 			actions.append(b);
 			return b;
 		};
-		const located = () => withView((view) => findQuote(view.state.doc, x.quote ?? x.after ?? '')) ?? null;
+		/** A small icon button. Its label is hidden text, so screen readers still read it. */
+		const icon = (act: 'show' | 'dismiss' | 'copy', label: string, title: string, fn: () => void) => {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.dataset.act = act;
+			b.className = 'icon';
+			b.title = title;
+			b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[act]}</svg><span class="vh">${label}</span>`;
+			b.addEventListener('click', fn);
+			actions.append(b);
+			return b;
+		};
+		const dismiss = () => icon('dismiss', 'Dismiss', 'Dismiss: set it aside for now (D)', () => dismissCard(card));
+		/** What kind of card this is, where the change itself doesn't say. */
+		let kind = '';
+		let why = '';
 
 		switch (card.tool) {
 			case 'suggest_edit': {
 				const removing = !String(x.replacement ?? '').trim();
-				el.append(head(removing ? 'Suggested removal' : 'Suggested edit'));
-				el.append(removing ? para('before', x.quote) : diffView(x.quote, x.replacement));
-				if (x.reason) el.append(para('why', x.reason));
-				if (card.status === 'open') {
-					const apply = button(removing ? 'Remove' : 'Apply', () => applyEdit(card), true);
-					button('Show', () => show(card));
-					button('Dismiss', () => setStatus(card, 'dismissed'));
-					if (!located()) {
+				if (removing) kind = 'Remove';
+				body.append(removing ? para('before', x.quote) : diffView(x.quote, x.replacement));
+				why = x.reason ?? '';
+				if (open) {
+					const apply = button('apply', removing ? 'Remove' : 'Apply', () => applyEdit(card), true);
+					icon('show', 'Show', 'Show it in the post', () => show(card));
+					dismiss();
+					if (!canApply(card)) {
 						apply.disabled = true;
 						apply.title = "This passage isn't in the post anymore.";
 					}
-				} else if (card.status === 'applied' && undos.has(card.id)) button('Undo', () => undo(card));
+				}
 				break;
 			}
 			case 'comment': {
-				el.append(head('Note'), para('quote', x.quote), para('note', render(x.note), true));
-				if (card.status === 'open') {
-					button('Show', () => show(card));
-					button('Done', () => setStatus(card, 'applied'));
-					button('Dismiss', () => setStatus(card, 'dismissed'));
+				kind = 'Note';
+				body.append(para('quote', x.quote), para('note', render(x.note), true));
+				if (open) {
+					button('apply', 'Done', () => setStatus(card, 'applied'));
+					icon('show', 'Show', 'Show it in the post', () => show(card));
+					dismiss();
 				}
 				break;
 			}
 			case 'insert_text': {
-				const where = x.after ? `Insert after “${trim(x.after, 60)}”` : 'Add at the end';
-				el.append(head(where), para('insert', render(x.markdown), true));
-				if (card.status === 'open') {
-					button(x.after ? 'Insert' : 'Add', () => applyInsert(card), true);
-					button('Copy', () => navigator.clipboard.writeText(x.markdown).then(() => host.toast('Copied.')));
-					button('Dismiss', () => setStatus(card, 'dismissed'));
-				} else if (card.status === 'applied' && undos.has(card.id)) button('Undo', () => undo(card));
+				kind = x.after ? `Insert after “${trim(x.after, 48)}”` : 'Add at the end';
+				body.append(para('insert', render(x.markdown), true));
+				if (open) {
+					button('apply', x.after ? 'Insert' : 'Add', () => applyInsert(card), true);
+					icon('copy', 'Copy', 'Copy the text', () => navigator.clipboard.writeText(x.markdown).then(() => host.toast('Copied.')));
+					dismiss();
+				}
 				break;
 			}
 			case 'set_field': {
-				el.append(head(x.field === 'title' ? 'Title options' : 'Description options'));
+				kind = x.field === 'title' ? 'Title options' : 'Description options';
 				const list = document.createElement('div');
 				list.className = 'options';
 				for (const option of x.options as string[]) {
@@ -1026,7 +1252,7 @@ export function createAssistant(host: Host) {
 					b.type = 'button';
 					b.className = 'option';
 					b.textContent = option;
-					b.disabled = card.status !== 'open';
+					b.disabled = !open;
 					b.addEventListener('click', () => {
 						host.setField(x.field, option);
 						host.saved();
@@ -1035,25 +1261,109 @@ export function createAssistant(host: Host) {
 					});
 					list.append(b);
 				}
-				el.append(list);
+				body.append(list);
 				// Turning down the options keeps his own, which settles it for every tab. With nothing of his
 				// own to keep, it's a plain Dismiss (decision 0020).
-				const field = x.field === 'description' ? 'description' : 'title';
-				const current = host.post()[field]?.trim();
-				if (card.status === 'open' && current)
-					button('Keep mine', () => setStatus(card, 'dismissed', { value: host.post()[field].trim() || undefined })).title =
-						`Keep “${trim(current, 80)}”. No tab will offer ${x.field === 'title' ? 'titles' : 'descriptions'} again unless you ask.`;
-				else if (card.status === 'open') button('Dismiss', () => setStatus(card, 'dismissed'));
+				if (open && currentField(card))
+					button('keep', 'Keep mine', () => dismissCard(card)).title =
+						`Keep “${trim(currentField(card)!, 80)}”. No tab will offer ${x.field === 'title' ? 'titles' : 'descriptions'} again unless you ask.`;
+				else if (open) dismiss();
 				break;
 			}
 		}
-		if (actions.childElementCount) el.append(actions);
+
+		if (open) {
+			const foot = document.createElement('div');
+			foot.className = 'card-foot';
+			const text = document.createElement('div');
+			text.className = 'why';
+			if (kind) {
+				const k = document.createElement('span');
+				k.className = 'card-kind';
+				k.textContent = kind;
+				text.append(k);
+			}
+			if (why) text.append(document.createTextNode(why));
+			foot.append(text, actions);
+			el.append(body, foot);
+			return el;
+		}
+
+		// Applied or dismissed: one line that opens the card, and what can still be done with it.
+		el.classList.add('collapsed');
+		const line = document.createElement('div');
+		line.className = 'card-line';
+		const toggle = document.createElement('button');
+		toggle.type = 'button';
+		toggle.className = 'card-toggle';
+		toggle.setAttribute('aria-expanded', 'false');
+		toggle.title = 'Show the whole suggestion';
+		const state = document.createElement('span');
+		state.className = 'card-status';
+		state.textContent = statusLabel(card);
+		const sum = document.createElement('span');
+		sum.className = 'card-sum';
+		sum.textContent = cardSummary(card);
+		toggle.append(state, sum);
+		toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded', String(el.classList.toggle('expanded'))));
+		line.append(toggle);
+		const link = (act: string, label: string, title: string, fn: () => void) => {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.dataset.act = act;
+			b.className = 'card-never';
+			b.textContent = label;
+			b.title = title;
+			b.addEventListener('click', fn);
+			actions.append(b);
+		};
+		if (card.status === 'applied' && undos.has(card.id)) link('undo', 'Undo', 'Put the passage back as it was', () => undo(card));
+		// Dismissing only sets a card aside. Keeping it for later, or never seeing it again, are separate choices.
+		if (card.status === 'dismissed' && !card.rejected && !card.later && !card.kept) {
+			link('later', 'Save for later', "Adds this to To do, so you don't lose it. Every tab sees it.", () => setStatus(card, 'dismissed', { later: true }));
+			link('never', "Don't suggest again", 'Adds this to Rejected in the brief, so no tab suggests it again. You can remove it there.', () =>
+				setStatus(card, 'dismissed', { reject: true }),
+			);
+		}
+		if (actions.childElementCount) line.append(actions);
+		if (kind) body.prepend(para('card-kind', kind));
+		if (why) body.append(para('why', why));
+		el.append(line, body);
 		return el;
 	}
 
+	/** A title or description card's field as it is now, if he has written one. */
+	function currentField(card: Card): string | null {
+		if (card.tool !== 'set_field') return null;
+		return host.post()[card.input.field === 'description' ? 'description' : 'title']?.trim() || null;
+	}
+
+	/**
+	 * Dismiss. On title and description options with a value of his own, that means Keep mine: it
+	 * settles the field for every tab (decision 0020).
+	 */
+	function dismissCard(card: Card) {
+		const kept = currentField(card);
+		return setStatus(card, 'dismissed', kept ? { value: kept } : {});
+	}
+
+	const cardEl = (card: Card) => log.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(card.id)}"]`);
+	const cardById = (id: string) => items.find((i): i is Card => i.kind === 'card' && i.id === id) ?? null;
+
+	/** Whether a card's Apply (or Insert) can find its place in the post. */
+	function canApply(card: Card) {
+		if (card.tool === 'comment') return true;
+		if (card.tool === 'set_field') return false;
+		const where = card.tool === 'suggest_edit' ? card.input.quote : card.input.after;
+		if (card.tool === 'insert_text' && !where) return true;
+		return !!withView((view) => findQuote(view.state.doc, String(where ?? '')));
+	}
+
 	function rerenderCard(card: Card) {
-		log.querySelector(`.card[data-id="${CSS.escape(card.id)}"]`)?.replaceWith(renderCard(card));
+		cardEl(card)?.replaceWith(renderCard(card));
 		countHere();
+		renderGroups();
+		if (review) paintReview(false);
 	}
 
 	async function setStatus(card: Card, status: CardStatus, how: { reject?: boolean; later?: boolean; value?: string } = {}) {
@@ -1101,7 +1411,7 @@ export function createAssistant(host: Host) {
 		const $to = tr.doc.resolve(Math.min(at.to, tr.doc.content.size));
 		tr.setSelection(at.to > at.from ? TextSelection.between($from, $to) : TextSelection.near($from)).scrollIntoView();
 		view.dispatch(tr);
-		view.focus();
+		if (!review) view.focus(); // in review mode, J and K keep working
 		host.saved(); // an Apply or Undo is saved at once, so a reload right after keeps it
 	}
 
@@ -1971,6 +2281,7 @@ export function createAssistant(host: Host) {
 			syncEnabled();
 			closeOverlays();
 			closeMenu();
+			endReview();
 			unseen.clear();
 			wasBusy = {};
 			tabState = {};

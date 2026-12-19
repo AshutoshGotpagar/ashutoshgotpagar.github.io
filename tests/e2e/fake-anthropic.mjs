@@ -99,6 +99,17 @@ createServer(async (req, res) => {
 			tool('comment', { quote: 'The build takes 2 seconds.', note: 'Compared to what? Say what the old build took.' }),
 		], 'tool_use');
 	}
+	// Five cards in one reply, for compact cards, the group header and review mode (ASH-64).
+	if (lastText.includes('FIVE CARDS')) {
+		return stream(res, [
+			text('Five things to look at.'),
+			tool('suggest_edit', { quote: 'The first sentence is far too long and it keeps on going.', replacement: 'The first sentence is short.', reason: 'Get to the point.' }),
+			tool('suggest_edit', { quote: 'Second, a sentence with a typo in it teh end.', replacement: 'Second, a sentence with a typo in it, the end.', reason: 'Typo.' }),
+			tool('comment', { quote: 'A claim with no number behind it.', note: 'How much faster? Give the number.' }),
+			tool('suggest_edit', { quote: 'Very very repetitive words here.', replacement: 'Repetitive words here.', reason: 'One "very" is enough, and none is better.' }),
+			tool('insert_text', { after: 'The last paragraph ends here.', markdown: 'A closing line that lands.' }),
+		], 'tool_use', input);
+	}
 	// The Interview tab: notes in the brief and the profile, then a question.
 	if (lastText.includes('Interview me')) {
 		return stream(res, [
