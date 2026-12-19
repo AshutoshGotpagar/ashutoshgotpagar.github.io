@@ -36,3 +36,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0020](decisions/0020-compact-cards-and-review-mode.md) | Compact cards that collapse when handled; review mode steps through one reply | Accepted |
 | [0021](decisions/0021-settled-title.md) | A title or description he picks or keeps is settled, and every tab knows | Accepted |
 | [0022](decisions/0022-unpublish.md) | Unpublish asks each time: Take down leaves a committed stub, Unlist is a flag, Delete goes to the trash | Accepted |
+| [0023](decisions/0023-delete-forever-only-in-trash.md) | Permanent delete lives only in the trash | Accepted |

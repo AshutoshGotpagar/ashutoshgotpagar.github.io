@@ -103,6 +103,34 @@ describe('Trash (ASH-78, decision 0019)', () => {
 
 	test('bad ids are refused', async () => {
 		await expect(trash.restore('../../etc')).rejects.toThrow(/Invalid/);
+		await expect(trash.forget('../../etc')).rejects.toThrow(/Invalid/);
+		await expect(trash.forget('..')).rejects.toThrow(/Invalid/);
+	});
+
+	test('Delete forever removes one item and nothing else (ASH-86)', async () => {
+		await write(files('one'));
+		await write(files('two'));
+		const one = await trash.delete('one');
+		const two = await trash.delete('two');
+		await write({ [p('.writer/briefs', 'other.md')]: 'keep' });
+		expect((await trash.forget(one.id)).slug).toBe('one');
+		expect(existsSync(p('.writer/trash', one.id))).toBe(false);
+		expect((await trash.list()).map((i) => i.id)).toEqual([two.id]);
+		expect(existsSync(p('.writer/briefs', 'other.md'))).toBe(true);
+		await expect(trash.forget(one.id)).rejects.toThrow(/no longer in the trash/);
+	});
+
+	test('Empty trash removes every item and keeps the folder (ASH-86)', async () => {
+		await write(files('a'));
+		await write(files('b'));
+		await trash.delete('a');
+		await trash.delete('b');
+		await write({ [p('.writer/trash', 'README.txt')]: 'not an item' });
+		expect(await trash.empty()).toBe(2);
+		expect(await trash.list()).toEqual([]);
+		expect(existsSync(p('.writer/trash'))).toBe(true);
+		expect(existsSync(p('.writer/trash', 'README.txt'))).toBe(true); // only items it made
+		expect(await trash.empty()).toBe(0);
 	});
 });
 

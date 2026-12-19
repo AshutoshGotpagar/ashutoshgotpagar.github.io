@@ -254,6 +254,8 @@ import { Font } from 'astro:assets';
 			<p class="dialog-hint">Deleted posts wait here for 30 days with their images, Claude chats, brief and sources, then go for good.</p>
 			<ul id="trash-list" class="trash-list"></ul>
 			<div class="dialog-actions">
+				<button type="button" id="trash-empty" class="danger-quiet" hidden>Empty trash</button>
+				<span class="spacer"></span>
 				<button type="button" id="trash-close">Close</button>
 			</div>
 		</dialog>
@@ -987,6 +989,17 @@ import { Font } from 'astro:assets';
 				display: block;
 				color: var(--muted);
 				font-size: 0.82em;
+			}
+			.trash-list .item-actions {
+				display: flex;
+				flex: none;
+				gap: 0.4em;
+			}
+			button.danger-quiet {
+				color: var(--danger);
+			}
+			.trash-dialog .dialog-actions .spacer {
+				flex: 1;
 			}
 			.head-actions {
 				display: flex;
