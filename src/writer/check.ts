@@ -85,6 +85,15 @@ export const describeIssues = (issues: Issue[]) => issues.map((i) => `- ${i.line
 const WORDS_PER_MINUTE = 230;
 const countWords = (s: string) => (s.match(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu) ?? []).length;
 
+/**
+ * Alt text in a Markdown alt, without the editor's image size (Milkdown's image-block keeps it
+ * there): `1.00` alone is no alt text, `A barn|0.75` is "A barn".
+ */
+export function altText(markdownAlt: string) {
+	if (/^\d+\.\d+$/.test(markdownAlt.trim())) return '';
+	return markdownAlt.replace(/\|\d+\.\d{2}$/, '');
+}
+
 type Block = { kind: 'heading' | 'para' | 'list' | 'code' | 'image' | 'quote' | 'table' | 'other'; words: number; text: string; level?: number; lang?: string; alt?: string; src?: string };
 
 /** The post as a sequence of blocks: enough to see its shape, not a Markdown parser. */
@@ -109,7 +118,7 @@ function blocks(body: string): Block[] {
 		}
 		const img = line.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)/);
 		if (img) {
-			out.push({ kind: 'image', words: 0, text: line, alt: img[1], src: img[2] });
+			out.push({ kind: 'image', words: 0, text: line, alt: altText(img[1]), src: img[2] });
 			continue;
 		}
 		// Gather the rest of the block: lines up to a blank line or a new kind of block.

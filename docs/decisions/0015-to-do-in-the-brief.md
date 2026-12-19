@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-18
 - **Issue:** ASH-61
+- **Amended:** 2026-12-19 (ASH-72): ticked items move to a Done section instead of being deleted.
 
 ## Context
 
@@ -19,10 +20,11 @@ The things he wanted to do got lost between chats.
 - **To do is a section of the post's brief** (`TODO` in `src/writer/brief.ts`), between Open questions and Sources. Every tab reads it, Claude changes it with `update_brief`, and rewinding a message takes back what that part of the conversation added. Each post has its own To do.
 - **Claude adds an item** when he agrees to something but puts it off, or when the work is his alone, such as recording a GIF, taking a screenshot or checking a fact on his machine. It doesn't add every point of its feedback, only what he took up. A tab that can change the brief removes an item when the post now does what the item asks. Tabs that can't (Review, Publish check) say so, so he can tick it off.
 - **Save for later** on a dismissed card adds the card to To do as one line saying what to do and where (`todoItem` in `ai.ts`). It sits next to **Don't suggest again**. The card then reads "Dismissed · in To do".
-- **The panel shows To do.** A **To do** button beside Brief carries a count. It opens a list with a tick box per item and a box to add one by hand. Ticking removes the item from the brief. It stays struck through while the list is open, so a slip can be unticked. In a narrow panel the button is a checklist icon with the count.
-- **In the brief's text, To do items have boxes:** `- [ ] item`. Writing `[x]` ticks one off when the brief is saved.
+- **The panel shows To do.** A **To do** button beside Brief carries a count. It opens a list with a tick box per item and a box to add one by hand. Ticking moves the item to the brief's **Done** section (ASH-72). Done items are listed under the open ones, struck through; unticking moves one back, and **Clear done** forgets them all. The count covers open items only. (At first ticking deleted the item, and it stayed struck through only while the list was open, so after a reload ticked work had vanished.) In a narrow panel the button is a checklist icon with the count.
+- **In the brief's text, To do items have boxes:** `- [ ] item`, and Done items ticked ones: `- [x] item`. Writing `[x]` in To do moves an item to Done when the brief is saved; `[ ]` in Done moves it back. Claude reads Done but doesn't maintain it (like Rejected).
+- **Brief changes run one at a time per file and are written atomically** (`NotesStore`), so a tick and Claude's `update_brief` at the same moment can't overwrite each other.
 - **Publish check lists what's left.** Its quick-check area shows "To do: n items left" with a Done button per item. Claude is told to start its answer with them, and that the post isn't ready until he has done or dropped them.
-- Routes: `GET/POST /__writer/ai/todo` (list, or `{ add, remove }`), and `later: true` on `POST /ai/card`.
+- Routes: `GET/POST /__writer/ai/todo` (returns `{ items, done }`; POST takes `{ add, remove, tick, untick, clearDone }`), and `later: true` on `POST /ai/card`.
 
 ## Alternatives considered
 

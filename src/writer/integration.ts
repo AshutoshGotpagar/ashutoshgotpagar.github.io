@@ -207,14 +207,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return send(res, 200, { ok: true });
 		}
 
-		// The post's To do list, from its brief (decision 0015): read it, add items, tick them off.
+		// The post's To do list, from its brief (decision 0015): read it, add items, tick them off
+		// (they move to Done), untick them, clear Done.
 		case 'GET /ai/todo':
-			return send(res, 200, { items: await ai.todo(slug()) });
+			return send(res, 200, await ai.todoList(slug()));
 
 		case 'POST /ai/todo': {
-			const { add, remove } = JSON.parse((await readBody(req)).toString('utf8'));
+			const { add, remove, tick, untick, clearDone } = JSON.parse((await readBody(req)).toString('utf8'));
 			const list = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((x) => x.trim()) : []);
-			return send(res, 200, { items: await ai.changeTodo(slug(), list(add), list(remove)) });
+			return send(res, 200, await ai.changeTodo(slug(), { add: list(add), remove: list(remove), tick: list(tick), untick: list(untick), clearDone: clearDone === true }));
 		}
 
 		// New chat: the tab's conversation is archived (never deleted) and it starts fresh.

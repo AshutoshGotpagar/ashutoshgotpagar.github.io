@@ -399,6 +399,7 @@ ok(rejectedLine() && (await js(`[...document.querySelectorAll('#claude-log .card
 // To do (decision 0015): "Save for later" on a dismissed card, Claude noting what he puts off,
 // adding and ticking off by hand, and the list in Publish check.
 const todoSection = () => (readFileSync(BRIEF, 'utf8').match(/## To do\n(?:_.*_\n)?((?:- .*\n)*)/)?.[1] ?? '');
+const doneSection = () => (readFileSync(BRIEF, 'utf8').match(/## Done\n(?:_.*_\n)?((?:- .*\n)*)/)?.[1] ?? '');
 const todoCount = () => js(`(() => { const c = document.getElementById('claude-todo-count'); return c.hidden ? 0 : Number(c.textContent); })()`);
 await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.open')].find(c => c.textContent.includes('Intro paragraph that rambles')); [...c.querySelectorAll('button')].find(b => b.textContent === 'Dismiss').click(); })()`);
 await sleep(400);
@@ -424,11 +425,15 @@ const tick = (text) => js(`[...document.querySelectorAll('#claude-todo-list li')
 await tick('record a GIF');
 await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'ticked');
 await sleep(300);
-ok(!todoSection().includes('record a GIF') && (await js(`[...document.querySelectorAll('#claude-todo-list li.done')].some(l => l.textContent.includes('record a GIF'))`)), 'ticking an item removes it from the brief, and it stays struck through while the list is open');
+ok(!todoSection().includes('record a GIF') && doneSection().includes('- [x] E2E: record a GIF') && (await js(`[...document.querySelectorAll('#claude-todo-list li.done')].some(l => l.textContent.includes('record a GIF'))`)), 'ticking an item moves it to Done in the brief, shown struck through (ASH-72)');
+await click('#claude-todo-close');
+await click('#claude-todo');
+await waitFor(`!document.getElementById('claude-todo-panel').hidden && !!document.querySelector('#claude-todo-list li.done')`, 'reopened list');
+ok((await js(`[...document.querySelectorAll('#claude-todo-list li.done')].some(l => l.textContent.includes('record a GIF') && l.querySelector('input').checked)`)) === true, '…and it is still there, ticked, when the list is opened again');
 await tick('record a GIF');
 await waitFor(`document.getElementById('claude-todo-count').textContent === '3'`, 'unticked');
 await sleep(300);
-ok(todoSection().includes('record a GIF'), 'unticking puts it back');
+ok(todoSection().includes('record a GIF') && !doneSection().includes('record a GIF'), 'unticking puts it back');
 await tick('record a GIF');
 await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'ticked again');
 await click('#claude-todo-close');
@@ -438,7 +443,7 @@ await waitFor(`!document.getElementById('claude-notes').hidden && document.getEl
 await js(`(() => { const t = document.getElementById('claude-notes-text'); t.value = t.value.replace('- [ ] E2E: typed to-do', '- [x] E2E: typed to-do'); t.dispatchEvent(new Event('input')); })()`);
 await click('#claude-notes-close');
 await waitFor(`document.getElementById('claude-todo-count').textContent === '1'`, 'ticked in the brief');
-ok(!todoSection().includes('typed to-do'), 'writing [x] in the brief ticks an item off');
+ok(!todoSection().includes('typed to-do') && doneSection().includes('typed to-do'), 'writing [x] in the brief moves an item to Done');
 await tab('Publish check');
 await waitFor(`!!document.querySelector('#claude-check details.todo')`, 'To do in Publish check');
 ok((await js(`document.querySelector('#claude-check details.todo summary').textContent`)) === 'To do: 1 item left', 'Publish check lists what To do still holds');
@@ -448,7 +453,7 @@ ok(tabsOver <= 1, `every tab still fits beside To do and Brief, without scrollin
 await js(`[...document.querySelectorAll('#claude-check details.todo button')].find(b => b.textContent === 'Done').click()`);
 await waitFor(`!document.querySelector('#claude-check details.todo') && document.getElementById('claude-todo-count').hidden`, 'all done');
 for (let t = 0; t < 30 && todoSection() !== ''; t++) await sleep(100);
-ok(todoSection() === '', `…and Done there ticks it off (${JSON.stringify(todoSection())})`);
+ok(todoSection() === '' && doneSection().includes('record a GIF'), `…and Done there ticks it off (${JSON.stringify(todoSection())})`);
 await tab('Chat');
 await sleep(500);
 // Claude repeating its whole answer after a tool call shows it once, keeping anything new after it.

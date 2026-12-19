@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
-import { CLAUDE_BRIEF_SECTIONS, NotesStore, PROFILE_SECTIONS, TODO, formatNotes } from './brief';
+import { CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, PROFILE_SECTIONS, TODO, changeNotes, formatNotes } from './brief';
 import { pageProfile } from './check';
 import { HttpError, type Posts } from './posts';
 import { SourcesStore } from './sources';
@@ -184,7 +184,7 @@ Be a good editor and thinking partner. He is the author: the ideas, experiences 
 - Never invent facts, experiences, results, numbers, quotes, links or how code behaves. When a passage needs something only he knows, ask him, or leave a placeholder such as [TODO: which version?].
 - Be technically precise, and point out claims or code that look wrong.
 - Write plainly. No hype, filler or stock phrases ("delve", "in today's fast-paced world", "game-changer", "it's worth noting", "in conclusion").
-- Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src).`;
+- Posts are Markdown for an Astro blog: headings start at ##, code blocks name their language, and images are ![alt text](src). The editor keeps an image's display size in its alt: a bare number such as ![1.00](src) means the image has no alt text, and ![A barn|0.75](src) is alt text "A barn" at size 0.75.`;
 
 export const INLINE_RULES = `Rewrite the <selection> as the <instruction> asks, or, when there is no selection, write new text at the [[CURSOR]] marker in the post.
 
@@ -225,7 +225,7 @@ export function chatRules(a: Agent, sources = false) {
 		);
 	}
 	parts.push(
-		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, To do (work agreed for later), Sources, and Rejected (suggestions he asked never to see again; don't make them).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away, before you write your reply: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
+		`The <brief> holds short notes about this post that every assistant tab reads instead of your conversation: Facts, Angle, Decisions, Open questions, To do (work agreed for later), Done (To do items he ticked off; kept by the app), Sources, and Rejected (suggestions he asked never to see again; don't make them).${a.tools.includes('update_brief') ? " When he tells you something worth keeping, or you settle something together, record it with update_brief straight away, before you write your reply: short items, in his words where possible. Remove items that stop being true. Don't copy what the post already says." : ''}`,
 		a.tools.includes('update_brief')
 			? `To do is his list of work for this post that isn't done yet. Add an item when he agrees to something but puts it off ("later", "not now", "I'll do that after"), or when the work is his alone, such as recording a GIF, taking a screenshot or checking a fact on his machine. Write each as a short action he can tick off, saying where in the post when it matters ("Add a GIF of the account switcher under ## How it works"). Don't add every point of your feedback, only what he took up, and don't add what a card on screen already covers. When the post now does what an item asks, or he says it's done or dropped, remove it.`
 			: `To do is his list of work for this post that isn't done yet. When the post now does what an item asks, say so in one line, so he can tick it off.`,
@@ -264,7 +264,7 @@ export const TOOLS: ToolDef[] = [
 			additionalProperties: false,
 			required: ['quote', 'replacement', 'reason'],
 			properties: {
-				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved.'),
+				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved. For an image, quote its alt as the Markdown has it (for an image with no alt text, its size, such as 1.00); the replacement is the new alt text, or the whole image Markdown.'),
 				replacement: str('The new Markdown. Inline text for a change within a sentence; blocks (paragraphs, lists) for a change of structure. An empty string removes the quoted text, and any paragraph or list item it fully covers.'),
 				reason: str('Why, in one short sentence.'),
 			},
@@ -587,15 +587,38 @@ export class Assistant {
 		if (newlyLater) await this.notes.change('brief', slug, TODO, [todoItem(card.tool, card.input)], []);
 	}
 
-	/** The post's To do list (decision 0015). */
+	/** The post's To do list: what's left (decision 0015). */
 	async todo(slug: string) {
 		return (await this.notes.brief(slug)).get(TODO) ?? [];
 	}
 
-	/** He added or ticked off To do items in the panel. Returns the list. */
-	async changeTodo(slug: string, add: string[], remove: string[]) {
-		await this.notes.change('brief', slug, TODO, add, remove);
-		return this.todo(slug);
+	/** What's left, and what he ticked off. */
+	async todoList(slug: string) {
+		const brief = await this.notes.brief(slug);
+		return { items: brief.get(TODO) ?? [], done: brief.get(DONE) ?? [] };
+	}
+
+	/**
+	 * He changed To do in the panel: add or remove items, tick them off (they move to Done) or
+	 * untick them (back to To do), or clear Done. Returns the list.
+	 */
+	async changeTodo(slug: string, change: { add?: string[]; remove?: string[]; tick?: string[]; untick?: string[]; clearDone?: boolean }) {
+		const { add = [], remove = [], tick = [], untick = [] } = change;
+		// One read and one write, so the move between sections can't be split by another change.
+		await this.notes.edit('brief', slug, (notes) => {
+			const all = { added: [] as string[], removed: [] as string[] };
+			const step = (section: string, a: string[], r: string[]) => {
+				const c = changeNotes(notes, section, a, r);
+				all.added.push(...c.added);
+				all.removed.push(...c.removed);
+			};
+			step(TODO, add, [...remove, ...tick]);
+			step(DONE, tick, untick);
+			step(TODO, untick, []);
+			if (change.clearDone) step(DONE, [], [...(notes.get(DONE) ?? [])]);
+			return all;
+		});
+		return this.todoList(slug);
 	}
 
 	// ----- archive -----

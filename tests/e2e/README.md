@@ -9,6 +9,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 | `panel-screens.mjs [light\|dark\|both] [size]` | 12 states of the Claude panel at each size, light and dark (96 screenshots): empty tab, chat, review, streaming, error, brief, To do, past chats, search, Publish check. Flags overflow and a scrolling tab row. Against `fake-anthropic.mjs` | none |
 | `reload.test.mjs` | Reloading right after an edit keeps it: an applied card, an accepted Ctrl+J rewrite, an unaccepted Ctrl+J suggestion, and never a half-streamed reply. Against `fake-anthropic.mjs` | none |
 | `sources.test.mjs` | 30 checks of the Sources sheet: pasted text, edit, rename, a link fetched once and refreshed (from a page this script serves), the file picker, dropping files on the panel, a refused .zip, remove; plus `p13-sources` screenshots at the four sizes, light and dark. Needs a dev server started after ASH-70 | none |
+| `panel-fixes.test.mjs` | 12 checks: a card quoting an image's alt text (an image block's size, such as `1.00`) is found and applies, keeping the image (ASH-73); ticked To do items are still listed after a reload, untick, and Clear done (ASH-72) | none |
 | `assistant.test.mjs` | 106 checks of the Claude panel and inline rewrite, including tabs, the brief and To do, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
 Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.

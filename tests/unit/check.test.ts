@@ -84,6 +84,10 @@ describe('pageProfile', () => {
 		expect(p).toContain('Images without alt text: 1.');
 	});
 
+	test("an image block's size alone is not alt text (ASH-73)", () => {
+		expect(pageProfile(post('Intro.\n\n![1.00](a.gif)\n\n![A barn|0.75](b.png)\n'))).toContain('Images without alt text: 1.');
+	});
+
 	test('ignores what is inside code blocks', () => {
 		expect(pageProfile(post('```md\n## Not a heading\n![](x.png)\n```'))).toContain('0 images, 1 code block');
 	});
