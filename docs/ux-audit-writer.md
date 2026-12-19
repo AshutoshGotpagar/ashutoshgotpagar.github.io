@@ -89,11 +89,11 @@ Each finding names the sub-issue of ASH-58 that fixes it.
 5. **"Apply all 2 edits" sits in the middle of the cards,** after the edits and before the notes. It reads like part of the third card. Nothing says how many suggestions there are in all, and there's no way to step through them.
     - **Status:** Fixed in ASH-64. A header before the reply's first card ("5 suggestions · Apply all 3 edits · Review one by one"), review mode with J, K, A, D and Esc, and clicking a marked passage finds its card.
 6. **Activity pushes the answer down.** Four "· Read …" and "· Searched …" lines take 130 px before the review's first word. Brief notes are separate dashed boxes, one per section.
-    - **Fix:** ASH-65. "Looked at 4 sources ▸" and "Noted 2 things in the brief ▸".
+    - **Status:** Fixed in ASH-65 (decision 0022). Each turn's reads are one line ("Looked at 4 sources ▸"), and its brief notes are another ("Noted 2 things in the brief ▸"); both open to the list.
 7. **An error looks like activity.** It's a grey "·" line with the raw API text, for example "Claude API error 400: 400 Fake error… (path: /v1/messages, type: invalid_request_error)". Retry is only in the message's hover actions.
-    - **Fix:** ASH-65. An error block in the chat, with a plain message, the detail behind a toggle, and a Retry button.
+    - **Status:** Fixed in ASH-65. An error block in the chat ("Claude couldn't answer (error 400)."), the API's text behind Details, and Retry. A request that fails before it's saved shows there too, instead of only as a toast.
 8. **While streaming, the status says only "Claude is still working…",** whatever Claude is doing.
-    - **Fix:** ASH-65. "Reading README.md…", "Searching…", "Writing…".
+    - **Status:** Fixed in ASH-65. "Reading README.md…", "Searching your notes…", "Searching the web…", "Writing…", "Writing suggestions…".
 9. **The brief and past chats cover the whole panel,** tabs included. The brief is raw Markdown in a monospace textarea, with `_hint_` lines in underscores. To do items appear there as `- [ ]` lines too.
     - **Fix:** ASH-67. A side sheet that leaves the chat visible, with the brief shown as sections.
 

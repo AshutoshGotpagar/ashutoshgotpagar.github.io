@@ -35,3 +35,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0019](decisions/0019-archive-and-trash.md) | Archive is a flag; Delete moves a post and everything that belongs to it to a 30-day trash | Accepted |
 | [0020](decisions/0020-compact-cards-and-review-mode.md) | Compact cards that collapse when handled; review mode steps through one reply | Accepted |
 | [0021](decisions/0021-settled-title.md) | A title or description he picks or keeps is settled, and every tab knows | Accepted |
+| [0022](decisions/0022-quieter-messages.md) | A turn's activity and notes are one line each; errors sit in the chat; the chat redraws only what changed | Accepted |
