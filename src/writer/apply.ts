@@ -113,6 +113,27 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 			if (at >= 0) return { from: map[at], to: map[at + find.length - 1] + 1 };
 		}
 	}
+	// Last, ignore spaces: a quote can space things differently from what the reader sees, such
+	// as keeping the padding of a double-backtick code span ("Ctrl + ` , then") (ASH-84).
+	let bare = '';
+	const bareMap: number[] = [];
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === ' ') continue;
+		bare += text[i];
+		bareMap.push(map[i]);
+	}
+	const bareLower = bare.toLowerCase();
+	for (const needle of needles) {
+		const find = needle.replace(/ /g, '');
+		if (!find) continue;
+		for (const [hay, f] of [
+			[bare, find],
+			[bareLower, find.toLowerCase()],
+		]) {
+			const at = hay.indexOf(f);
+			if (at >= 0) return { from: bareMap[at], to: bareMap[at + f.length - 1] + 1 };
+		}
+	}
 	return null;
 }
 
