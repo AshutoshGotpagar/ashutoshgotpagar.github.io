@@ -37,7 +37,7 @@ type Card = {
 	status: CardStatus;
 	rejected?: boolean;
 	later?: boolean;
-	/** A set_field card he settled: the value he picked, or kept over the options (decision 0020). */
+	/** A set_field card he settled: the value he picked, or kept over the options (decision 0021). */
 	kept?: boolean;
 	value?: string;
 };
@@ -1263,7 +1263,7 @@ export function createAssistant(host: Host) {
 				}
 				body.append(list);
 				// Turning down the options keeps his own, which settles it for every tab. With nothing of his
-				// own to keep, it's a plain Dismiss (decision 0020).
+				// own to keep, it's a plain Dismiss (decision 0021).
 				if (open && currentField(card))
 					button('keep', 'Keep mine', () => dismissCard(card)).title =
 						`Keep “${trim(currentField(card)!, 80)}”. No tab will offer ${x.field === 'title' ? 'titles' : 'descriptions'} again unless you ask.`;
@@ -1340,7 +1340,7 @@ export function createAssistant(host: Host) {
 
 	/**
 	 * Dismiss. On title and description options with a value of his own, that means Keep mine: it
-	 * settles the field for every tab (decision 0020).
+	 * settles the field for every tab (decision 0021).
 	 */
 	function dismissCard(card: Card) {
 		const kept = currentField(card);

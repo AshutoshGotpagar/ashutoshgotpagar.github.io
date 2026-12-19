@@ -38,7 +38,7 @@ export type DisplayItem =
 	| { kind: 'assistant'; text: string }
 	/**
 	 * rejected: "Don't suggest again" put it under Rejected; later: "Save for later" put it under To do.
-	 * value: the title or description he settled on with a set_field card; kept: he kept his own (decision 0020).
+	 * value: the title or description he settled on with a set_field card; kept: he kept his own (decision 0021).
 	 */
 	| {
 			kind: 'card';
@@ -595,7 +595,7 @@ export class Assistant {
 		const card = thread.display.find((d) => d.kind === 'card' && d.id === id);
 		if (!card || card.kind !== 'card') throw new HttpError(404, 'No such card.');
 		// A title or description card settles the field: the option he picked, or his own he kept
-		// (decision 0020). It goes under Decisions, so no tab offers options for it again.
+		// (decision 0021). It goes under Decisions, so no tab offers options for it again.
 		const value = typeof how.value === 'string' ? how.value.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
 		const settles = card.tool === 'set_field' && card.status === 'open' && status !== 'open' && value !== '';
 		card.status = status;

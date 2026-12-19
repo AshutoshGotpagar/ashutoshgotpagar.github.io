@@ -98,7 +98,7 @@ export function changeNotes(notes: Notes, section: string, add: string[], remove
 
 /**
  * He settled the post's title or description: picked one of Claude's options, or kept his own
- * over them (ASH-85, decision 0020). Records it under Decisions, in place of any earlier choice
+ * over them (ASH-85, decision 0021). Records it under Decisions, in place of any earlier choice
  * for the same field, so every tab knows not to offer options again.
  */
 export function settleField(notes: Notes, field: 'title' | 'description', value: string, how: 'picked' | 'kept') {

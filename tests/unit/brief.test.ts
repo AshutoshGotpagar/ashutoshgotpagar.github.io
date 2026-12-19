@@ -107,7 +107,7 @@ describe('Save for later', () => {
 	});
 });
 
-describe('A settled title or description (ASH-85, decision 0020)', () => {
+describe('A settled title or description (ASH-85, decision 0021)', () => {
 	test('goes under Decisions, in place of an earlier choice for the same field', () => {
 		const notes = parseNotes('## Decisions\n- Structure: intro, then setup\n- Title: "Old one" (he picked it; settled)\n', BRIEF_SECTIONS);
 		settleField(notes, 'title', '  A month of   Omarchy ', 'kept');
