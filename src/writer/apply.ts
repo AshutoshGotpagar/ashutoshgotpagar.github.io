@@ -83,7 +83,10 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 		node.forEach((child, offset) => {
 			const start = pos + 1 + offset;
 			if (child.isText) for (let i = 0; i < child.text!.length; i++) push(normChar(child.text![i]), start + i);
-			else push(child.type.name.includes('break') ? ' ' : '￼', start);
+			else if (isImage(child) && child.attrs.alt) {
+				// An image is one node: its alt text is searchable, and a match in it covers the whole image.
+				for (const c of String(child.attrs.alt)) push(normChar(c), start);
+			} else push(child.type.name.includes('break') ? ' ' : '￼', start);
 		});
 		return false;
 	});
@@ -100,9 +103,28 @@ export function findQuote(doc: PMNode, quote: string): Hit | null {
 	return null;
 }
 
-/** Plain text of a range, blocks separated by newlines: what a card inserted, to find it again. */
+const isImage = (n: PMNode) => n.type.name === 'image';
+
+/** Plain text of a range, blocks separated by newlines: what a card inserted, to find it again. Images count as their alt text. */
 export function plainText(doc: PMNode, from: number, to: number) {
-	return doc.textBetween(from, to, '\n', ' ');
+	return doc.textBetween(from, to, '\n', (leaf) => (isImage(leaf) ? String(leaf.attrs.alt ?? '') : ' '));
+}
+
+/** The image node a hit covers exactly, if that's all it covers. */
+function imageAt(doc: PMNode, hit: Hit) {
+	if (hit.to !== hit.from + 1) return null;
+	const node = doc.nodeAt(hit.from);
+	return node && isImage(node) ? node : null;
+}
+
+/** True when a fragment holds an image anywhere. */
+function hasImage(frag: Fragment) {
+	let found = false;
+	frag.descendants((n) => {
+		if (isImage(n)) found = true;
+		return !found;
+	});
+	return found;
 }
 
 /** True when nothing but whitespace lies between the hit and the edges of its first and last textblocks. */
@@ -184,6 +206,15 @@ export function replaceHit(tr: Transaction, hit: Hit, content: Fragment): Applie
 		return { from: map.map(from, -1), to: map.map(to, 1), original: doc.slice(from, to).content };
 	};
 	try {
+		// Plain text over a whole image (a quote of its alt text): change the alt text, keep the image.
+		const image = imageAt(doc, hit);
+		if (image && content.size && !hasImage(content)) {
+			const alt = content.textBetween(0, content.size, ' ', ' ').replace(/\s+/g, ' ').trim();
+			if (alt) {
+				tr.setNodeMarkup(hit.from, undefined, { ...image.attrs, alt });
+				return done(hit.from, hit.to);
+			}
+		}
 		// Remove.
 		if (content.size === 0) {
 			if (whole) {

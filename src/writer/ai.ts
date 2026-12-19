@@ -264,7 +264,7 @@ export const TOOLS: ToolDef[] = [
 			additionalProperties: false,
 			required: ['quote', 'replacement', 'reason'],
 			properties: {
-				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved.'),
+				quote: str('Exact text from the post to replace, as plain text without Markdown syntax or list markers. It may span several paragraphs or list items, one per line. To change a list or move text between blocks, quote the whole blocks involved. For an image, quote its alt text; the replacement is the new alt text, or the whole image Markdown.'),
 				replacement: str('The new Markdown. Inline text for a change within a sentence; blocks (paragraphs, lists) for a change of structure. An empty string removes the quoted text, and any paragraph or list item it fully covers.'),
 				reason: str('Why, in one short sentence.'),
 			},

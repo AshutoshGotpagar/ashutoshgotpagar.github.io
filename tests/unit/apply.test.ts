@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Fragment, Schema, type Node as PMNode } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
-import { findQuote, normQuote, replaceHit } from '../../src/writer/apply';
+import { findQuote, normQuote, plainText, replaceHit } from '../../src/writer/apply';
 
 const schema = new Schema({
 	nodes: {
@@ -15,6 +15,7 @@ const schema = new Schema({
 		ordered_list: { content: 'listItem+', group: 'block' },
 		list_item: { content: 'paragraph block*', group: 'listItem' },
 		hardbreak: { inline: true, group: 'inline' },
+		image: { inline: true, group: 'inline', atom: true, attrs: { src: { default: '' }, alt: { default: '' }, title: { default: '' } } },
 		text: { group: 'inline' },
 	},
 	marks: { strong: {}, inlineCode: {} },
@@ -217,5 +218,52 @@ describe('replaceHit', () => {
 		const tr = EditorState.create({ schema, doc: out.doc }).tr;
 		replaceHit(tr, findQuote(tr.doc, 'one two')!, out.res.original);
 		expect(tr.doc.eq(d)).toBe(true);
+	});
+});
+
+describe('image alt text (ASH-73)', () => {
+	const gif = (alt: string) => n.image.create({ src: 'switcher.gif', alt });
+	const post = () => doc(p('Before.'), n.paragraph.create(null, [gif('1.00')]), p('After.'));
+	const imageIn = (d: PMNode) => {
+		let found: PMNode | null = null;
+		d.descendants((x) => {
+			if (x.type.name === 'image') found = x;
+		});
+		return found as PMNode | null;
+	};
+
+	test('a quote of the alt text finds the whole image', () => {
+		const d = post();
+		const hit = findQuote(d, '1.00')!;
+		expect(hit).not.toBeNull();
+		expect(d.nodeAt(hit.from)?.type.name).toBe('image');
+		expect(hit.to).toBe(hit.from + 1);
+	});
+
+	test('image Markdown as the replacement swaps the image (what the card sent)', () => {
+		const out = apply(post(), '1.00', Fragment.from(n.paragraph.create(null, [gif('Clicking avatars to switch accounts')])))!;
+		expect(imageIn(out.doc)?.attrs.alt).toBe('Clicking avatars to switch accounts');
+		expect(outline(out.doc)).toBe('Before.\n\nAfter.');
+	});
+
+	test('plain text as the replacement changes only the alt text', () => {
+		const out = apply(post(), '1.00', Fragment.from(p('Clicking avatars to switch accounts')))!;
+		const img = imageIn(out.doc)!;
+		expect(img.attrs.alt).toBe('Clicking avatars to switch accounts');
+		expect(img.attrs.src).toBe('switcher.gif');
+	});
+
+	test('undo finds the image again by its new alt text', () => {
+		const d = post();
+		const out = apply(d, '1.00', Fragment.from(p('New alt')))!;
+		expect(plainText(out.doc, out.res.from, out.res.to)).toBe('New alt');
+		const tr = EditorState.create({ schema, doc: out.doc }).tr;
+		replaceHit(tr, findQuote(tr.doc, 'New alt')!, out.res.original);
+		expect(tr.doc.eq(d)).toBe(true);
+	});
+
+	test('text around an image is still found', () => {
+		expect(findQuote(post(), 'Before.')).not.toBeNull();
+		expect(findQuote(post(), 'After.')).not.toBeNull();
 	});
 });
