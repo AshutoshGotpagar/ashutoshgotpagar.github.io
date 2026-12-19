@@ -12,6 +12,7 @@ import { MODES, agents, modelLabel } from './agents';
 import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
 import { ApiBackend } from './api-backend';
 import { ClaudeCodeBackend } from './claude-code';
+import { LiveSite, UNPUBLISH, type Unpublish } from './live';
 import { HttpError, Posts, assertSlug } from './posts';
 import { TRASH_DAYS, Trash } from './trash';
 
@@ -96,6 +97,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 	const url = new URL(req.url ?? '/', 'http://localhost');
 	const route = `${req.method} ${url.pathname}`;
 	const slug = () => assertSlug(url.searchParams.get('slug'));
+	const live = () => new LiveSite(root, posts, new Trash(root, posts));
 	/** Which tab's conversation: chat (the default), interview, outline, draft, review or publish. */
 	const mode = () => {
 		const m = url.searchParams.get('mode') ?? 'chat';
@@ -118,7 +120,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 				if (seq < (lastSeq.get(s) ?? 0)) return send(res, 200, { ok: true, stale: true });
 				lastSeq.set(s, seq);
 			}
-			await posts.write(s, data ?? {}, typeof body === 'string' ? body : undefined);
+			// Unlisting commits and pushes, so it goes through POST /unpublish and /relist only.
+			const { unlisted: _unlisted, takenDown: _takenDown, ...fields } = data ?? {};
+			await posts.write(s, fields, typeof body === 'string' ? body : undefined);
 			return send(res, 200, { ok: true });
 		}
 
@@ -141,13 +145,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		}
 
 		// Delete moves an unpublished post and everything that belongs to it to the trash for
-		// 30 days (ASH-78, decision 0019). Archive is PUT /post with data.archived.
+		// 30 days (ASH-78, decision 0019). Archive is PUT /post with data.archived. A taken-down
+		// post's taken-down page comes off the site too (ASH-79), which commits and pushes.
 		case 'DELETE /post': {
 			const s = slug();
 			if (ai.answering(s)) throw new HttpError(409, 'Claude is still answering in this post. Wait, or press Stop, then delete it.');
 			const file = posts.file(s);
 			const tracked = !!file && (await run('git', ['ls-files', '--error-unmatch', '--', path.relative(root, file)], { cwd: root }).then(() => true, () => false));
-			return send(res, 200, await new Trash(root, posts).delete(s, tracked));
+			return send(res, 200, await live().deleteDraft(s, tracked));
 		}
 
 		case 'GET /trash':
@@ -182,7 +187,20 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		}
 
 		case 'POST /publish':
-			return send(res, 200, await publish(slug(), posts, root));
+			return send(res, 200, await live().publish(slug()));
+
+		// Unpublish a live post (ASH-79, decision 0022): how=takedown, unlist or delete.
+		case 'POST /unpublish': {
+			const s = slug();
+			const how = url.searchParams.get('how') as Unpublish;
+			if (!UNPUBLISH.includes(how)) throw new HttpError(400, 'how must be takedown, unlist or delete.');
+			if (how === 'delete' && ai.answering(s)) throw new HttpError(409, 'Claude is still answering in this post. Wait, or press Stop, then delete it.');
+			return send(res, 200, await live().unpublish(s, how));
+		}
+
+		// List an unlisted post again.
+		case 'POST /relist':
+			return send(res, 200, await live().setUnlisted(slug(), false));
 
 		// ----- Claude -----
 
@@ -367,43 +385,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		default:
 			throw new HttpError(404, `Unknown writer route: ${route}`);
 	}
-}
-
-/** Marks the post as published, then commits and pushes only that post and its images. */
-async function publish(slug: string, posts: Posts, root: string) {
-	const git = (...args: string[]) => run('git', args, { cwd: root });
-	const branch = (await git('branch', '--show-current')).stdout.trim();
-	if (branch !== 'main') {
-		throw new HttpError(409, `Publishing pushes to main, but the repo is on "${branch}". Switch to main first.`);
-	}
-
-	const { data } = await posts.read(slug);
-	if (data.draft) await posts.markPublished(slug); // draft: false, pubDate: today, no plannedDate
-
-	const file = path.relative(root, posts.file(slug)!);
-	const paths = [file];
-	const assets = path.relative(root, posts.assetsDir(slug));
-	if ((await git('ls-files', '--others', '--cached', '--', assets)).stdout.trim()) paths.push(assets);
-
-	await git('add', '--', ...paths);
-	const staged = (await git('diff', '--cached', '--name-only', '--', ...paths)).stdout.trim();
-	const log: string[] = [];
-	if (staged) {
-		const verb = data.draft ? 'Publish' : 'Update';
-		await git('commit', '-m', `${verb} post: ${data.title}`, '--', ...paths);
-		log.push(`Committed ${staged.split('\n').length} file(s).`);
-	} else {
-		log.push('Nothing new to commit.');
-	}
-
-	const ahead = (await git('rev-list', '--count', '@{u}..HEAD').catch(() => ({ stdout: '1' }))).stdout.trim();
-	if (ahead !== '0') {
-		const out = await git('push');
-		log.push((out.stderr || out.stdout).trim() || 'Pushed.');
-	} else {
-		log.push('Already pushed.');
-	}
-	return { ok: true, log, url: `/blog/${slug}/` };
 }
 
 /** Aborts when the browser goes away (Stop button, closed tab), so Claude stops generating. */

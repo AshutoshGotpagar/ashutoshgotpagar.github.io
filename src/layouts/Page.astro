@@ -7,16 +7,17 @@ import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
 interface Props {
 	title?: string;
 	description?: string;
+	noindex?: boolean;
 }
 
-const { title, description = SITE_DESCRIPTION } = Astro.props;
+const { title, description = SITE_DESCRIPTION, noindex } = Astro.props;
 const fullTitle = title ? `${title} · ${SITE_TITLE}` : SITE_TITLE;
 ---
 
 <!doctype html>
 <html lang="en">
 	<head>
-		<BaseHead title={fullTitle} description={description} />
+		<BaseHead title={fullTitle} description={description} noindex={noindex} />
 	</head>
 	<body>
 		<Header />

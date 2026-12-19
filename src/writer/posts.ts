@@ -8,6 +8,8 @@ import { type PostStatus, STATUS_LABEL, isChoosable, postStatus } from '../lib/s
 
 export const BLOG_DIR = 'src/content/blog';
 export const ASSETS_DIR = 'src/assets/blog';
+/** Stubs of taken-down posts: slug → title and date (ASH-79, decision 0022). Committed; the site reads it. */
+export const TAKEN_DOWN_FILE = 'src/data/taken-down.json';
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg'];
@@ -24,6 +26,10 @@ export interface PostData {
 	status: PostStatus;
 	/** Set aside in /write (decision 0019). Only unpublished posts can be archived. */
 	archived: boolean;
+	/** Live, but left out of the lists, RSS and the sitemap (ASH-79). Only published posts. */
+	unlisted: boolean;
+	/** Was taken down: its URL shows a taken-down page until it's published again or deleted (ASH-79). */
+	takenDown: boolean;
 }
 
 export interface PostSummary extends PostData {
@@ -100,16 +106,23 @@ export class Posts {
 
 	async list(): Promise<PostSummary[]> {
 		const files = (await fs.readdir(this.blogDir())).filter((f) => /\.mdx?$/.test(f));
+		const takenDown = await this.takenDown();
 		return Promise.all(
 			files.map(async (f) => {
 				const slug = f.replace(/\.mdx?$/, '');
-				const { data, ext } = await this.read(slug);
+				const { data, ext } = await this.read(slug, takenDown);
 				return { slug, ext, ...data };
 			}),
 		);
 	}
 
-	async read(slug: string): Promise<{ data: PostData; body: string; ext: string }> {
+	/** Slugs with a taken-down page on the site. */
+	async takenDown(): Promise<Set<string>> {
+		const text = await fs.readFile(path.join(this.root, TAKEN_DOWN_FILE), 'utf8').catch(() => '{}');
+		return new Set(Object.keys(JSON.parse(text || '{}')));
+	}
+
+	async read(slug: string, takenDown?: Set<string>): Promise<{ data: PostData; body: string; ext: string }> {
 		const file = this.file(slug);
 		if (!file) throw new HttpError(404, `No post named ${slug}`);
 		const { yaml, body } = split(await fs.readFile(file, 'utf8'));
@@ -123,6 +136,8 @@ export class Posts {
 				draft: fm.draft === true,
 				status: postStatus(fm),
 				archived: fm.archived === true,
+				unlisted: fm.draft !== true && fm.unlisted === true,
+				takenDown: (takenDown ?? (await this.takenDown())).has(slug),
 			},
 			body,
 			ext: path.extname(file),
@@ -133,7 +148,7 @@ export class Posts {
 	 * Updates frontmatter fields (keeping other keys and comments) and optionally the body.
 	 * An empty plannedDate removes the key. `status` moves an unpublished post between Idea, Draft
 	 * and Ready; a published post changes status only through Publish. Publishing (`draft: false`)
-	 * drops `status`.
+	 * drops `status`. `unlisted` applies to published posts only, and going back to a draft drops it.
 	 */
 	async write(slug: string, data: Partial<PostData>, body?: string): Promise<void> {
 		const file = this.file(slug);
@@ -151,6 +166,11 @@ export class Posts {
 			if (data.archived) doc.set('archived', true);
 			else doc.delete('archived');
 		}
+		if (data.unlisted !== undefined) {
+			if (doc.get('draft') === true) throw new HttpError(409, `"${slug}" isn't live, so it can't be unlisted.`);
+			if (data.unlisted) doc.set('unlisted', true);
+			else doc.delete('unlisted');
+		}
 		if (data.title !== undefined) doc.set('title', String(data.title));
 		if (data.description !== undefined) doc.set('description', String(data.description));
 		if (data.pubDate !== undefined && isDate(data.pubDate)) doc.set('pubDate', data.pubDate);
@@ -163,7 +183,8 @@ export class Posts {
 			if (!data.draft) {
 				doc.delete('status');
 				doc.delete('archived');
-			}
+			} else doc.delete('unlisted'); // back to a draft: when it's published again, it's listed
+
 		}
 		const text = `---\n${doc.toString()}---\n\n${(body ?? current.body).replace(/^\s+/, '')}`;
 		await fs.writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
