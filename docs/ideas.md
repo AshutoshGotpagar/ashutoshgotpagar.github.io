@@ -4,6 +4,8 @@ These are rough ideas, not yet tasks. Add new ones at the top of a section, in t
 
 ## Open
 
+- 2026-12-19: **A shared sources library** across posts, for material I'd reuse (a style reference, my setup notes as a PDF). Wait until I add the same file to two posts (decision 0017).
+- 2026-12-19: **Sources on the API backend:** send PDFs and images as document and image blocks when Claude asks for one. Only worth it if I switch to `WRITER_AI_BACKEND=api` (decision 0017).
 - 2026-12-16: **Claude learns my edits:** keep a log of which suggestions I accept, reject or rewrite, and periodically propose updates to `docs/voice.md` from it (see decision 0007).
 - 2026-12-16: **Write from the phone:** a way to draft away from the laptop, since /write only runs in `bun run dev`.
 
