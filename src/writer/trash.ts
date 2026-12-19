@@ -29,8 +29,8 @@ export interface TrashItem {
 
 /**
  * Everything that belongs to a post, as [where it lives in the project, its name in the trash
- * folder]. Keep this in step with what Assistant.clear(), NotesStore, Sources and the Ctrl+J
- * pending file write.
+ * folder]. Keep this in step with what Assistant.clear(), NotesStore, Sources, the Ctrl+J
+ * pending file and History (ASH-80) write.
  */
 export function postParts(root: string, slug: string, postFile: string, assetsDir: string): [string, string][] {
 	const w = path.join(root, '.writer');
@@ -43,6 +43,7 @@ export function postParts(root: string, slug: string, postFile: string, assetsDi
 		[path.join(w, 'sources', slug), 'sources'],
 		[path.join(w, 'sources', `${slug}.json`), 'sources.json'],
 		[path.join(w, 'inline', `${slug}.json`), 'inline.json'],
+		[path.join(w, 'history', slug), 'history'],
 	];
 }
 
@@ -74,7 +75,7 @@ export class Trash {
 	}
 
 	/**
-	 * Moves an unpublished post, its images, chats, brief, sources and kept Ctrl+J suggestion to the
+	 * Moves an unpublished post, its images, chats, brief, sources, kept Ctrl+J suggestion and version history to the
 	 * trash. `tracked` says whether git has the post file (the caller knows; this class runs no git).
 	 */
 	async delete(slug: string, tracked = false): Promise<TrashItem> {

@@ -78,12 +78,14 @@ export function makeFixture(n = 0) {
 	const inline = join(ROOT, '.writer/inline', `${slug}.json`);
 	const sources = join(ROOT, '.writer/sources', slug);
 	const sourcesList = join(ROOT, '.writer/sources', `${slug}.json`);
+	const history = join(ROOT, '.writer/history', slug);
 	return {
 		slug,
 		title,
 		setup() {
 			writeFileSync(post, `---\ntitle: '${title}'\ndescription: ''\npubDate: 2026-01-01\ndraft: true\n---\n\n${body}`);
 			rmSync(chatDir, { recursive: true, force: true });
+			rmSync(history, { recursive: true, force: true });
 			mkdirSync(chatDir, { recursive: true });
 			writeFileSync(chatFile, JSON.stringify(chat, null, '\t'));
 		},
@@ -95,6 +97,7 @@ export function makeFixture(n = 0) {
 			rmSync(inline, { force: true });
 			rmSync(sources, { recursive: true, force: true });
 			rmSync(sourcesList, { force: true });
+			rmSync(history, { recursive: true, force: true });
 		},
 	};
 }

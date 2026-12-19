@@ -12,6 +12,7 @@ import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 import { CHOOSABLE, type ChoosableStatus, type PostStatus, STATUSES, STATUS_GROUP, STATUS_LABEL } from '../lib/status';
 import { createAssistant } from './assistant';
+import { createHistoryView } from './history-view';
 import { layout } from './layout';
 import { confirmDialog } from './ui';
 
@@ -342,6 +343,40 @@ const assistant = createAssistant({
 	},
 	toast,
 });
+
+// ---------- history (ASH-80, decision 0025) ----------
+
+createHistoryView({
+	slug: () => current?.slug ?? null,
+	text: () => ({ title: titleIn.value, description: descIn.value, body: cleanMarkdown(docMarkdown() ?? '') }),
+	async flush() {
+		const raw = docMarkdown();
+		if (saveTimer !== undefined || (raw !== undefined && raw !== baseline)) scheduleSave();
+		await saveNow();
+	},
+	reload: reloadText,
+	toast,
+});
+
+/** Shows the post's saved title, description and body again, as after a restore. */
+async function reloadText() {
+	const post = current;
+	if (!post) return;
+	const { data, body } = await api<{ data: PostData; body: string }>(`/post?slug=${post.slug}`);
+	if (current !== post) return;
+	titleIn.value = data.title;
+	descIn.value = data.description;
+	fitFields();
+	Object.assign(post, { title: data.title, description: data.description });
+	const summary = posts.find((p) => p.slug === post.slug);
+	if (summary) Object.assign(summary, { title: data.title, description: data.description });
+	await mountEditor(body);
+	await restoreReview(post.slug);
+	renderLists();
+	document.title = `${data.title || post.slug} · Write`;
+	setStatus('Restored');
+	assistant.docChanged();
+}
 
 // ---------- editor ----------
 
@@ -962,6 +997,7 @@ async function openPost(slug: string, pushHistory = true) {
 
 		const isMdx = ext === '.mdx';
 		mdxNote.hidden = !isMdx;
+		$('history-open').hidden = isMdx; // MDX posts are edited outside /write, so they keep no history
 		if (isMdx) await unmountEditor();
 		else {
 			await mountEditor(body);

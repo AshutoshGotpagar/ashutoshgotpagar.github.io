@@ -22,6 +22,7 @@ describe('Trash (ASH-78, decision 0019)', () => {
 		[p('.writer/sources', slug, 'notes.md')]: 'notes',
 		[p('.writer/sources', `${slug}.json`)]: '[]',
 		[p('.writer/inline', `${slug}.json`)]: '{"base":"a","suggested":"b"}',
+		[p('.writer/history', slug, '1767225600000.md')]: '---\ntitle: an older version\n---\n\nOld.\n',
 	});
 	const write = async (all: Record<string, string>) => {
 		for (const [f, text] of Object.entries(all)) {
@@ -47,7 +48,7 @@ describe('Trash (ASH-78, decision 0019)', () => {
 		expect(new Date(item.expiresAt).valueOf() - new Date(item.deletedAt).valueOf()).toBe(TRASH_DAYS * 86_400_000);
 		for (const f of Object.keys(all)) expect(existsSync(f)).toBe(false);
 		expect(existsSync(p('.writer/briefs', 'other.md')) && existsSync(p('.writer/ai', 'other', 'chat.json'))).toBe(true);
-		expect((await readdir(p('.writer/trash', item.id))).sort()).toEqual(['ai', 'ai-legacy.json', 'assets', 'brief.md', 'inline.json', 'meta.json', 'post.md', 'sources', 'sources.json']);
+		expect((await readdir(p('.writer/trash', item.id))).sort()).toEqual(['ai', 'ai-legacy.json', 'assets', 'brief.md', 'history', 'inline.json', 'meta.json', 'post.md', 'sources', 'sources.json']);
 		expect((await trash.list()).map((i) => i.id)).toEqual([item.id]);
 
 		await trash.restore(item.id);
