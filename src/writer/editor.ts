@@ -850,6 +850,7 @@ function ago(iso: string) {
 
 async function renderTrash() {
 	const items = (await refreshTrashCount()) ?? [];
+	$('trash-empty').hidden = !items.length;
 	if (!items.length) {
 		trashList.replaceChildren(none('Trash is empty.'));
 		return;
@@ -880,11 +881,58 @@ async function renderTrash() {
 					toast((err as Error).message, true);
 				}
 			});
-			li.append(what, restore);
+			const forget = document.createElement('button');
+			forget.type = 'button';
+			forget.className = 'danger-quiet';
+			forget.dataset.action = 'forget';
+			forget.textContent = 'Delete forever';
+			forget.addEventListener('click', () => deleteForever(t));
+			const actions = document.createElement('div');
+			actions.className = 'item-actions';
+			actions.append(restore, forget);
+			li.append(what, actions);
 			return li;
 		}),
 	);
 }
+
+// Delete forever and Empty trash (ASH-86): the only ways to lose a post sooner than 30 days.
+// They live in the trash only, so a post is always trashed first.
+
+async function deleteForever(t: TrashItem) {
+	const ok = await confirmDialog({
+		title: `Delete “${t.title || t.slug}” forever?`,
+		body: ['It goes for good, with its images, Claude chats, brief and sources. This can’t be undone.'],
+		confirm: 'Delete forever',
+		danger: true,
+	});
+	if (!ok) return;
+	try {
+		await api(`/trash?id=${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+		await renderTrash();
+		toast(`Deleted “${t.title || t.slug}” for good.`);
+	} catch (err) {
+		toast((err as Error).message, true);
+	}
+}
+
+$('trash-empty').addEventListener('click', async () => {
+	const n = trashList.querySelectorAll('li[data-id]').length;
+	const ok = await confirmDialog({
+		title: 'Empty the trash?',
+		body: [`${n === 1 ? 'The post' : `All ${n} posts`} in the trash go for good, with their images, Claude chats, briefs and sources. This can’t be undone.`],
+		confirm: 'Empty trash',
+		danger: true,
+	});
+	if (!ok) return;
+	try {
+		const { gone } = await api<{ gone: number }>('/trash?all=1', { method: 'DELETE' });
+		await renderTrash();
+		toast(`Emptied the trash: ${gone} post${gone === 1 ? '' : 's'} deleted for good.`);
+	} catch (err) {
+		toast((err as Error).message, true);
+	}
+});
 
 $('trash-open').addEventListener('click', async () => {
 	trashList.replaceChildren();

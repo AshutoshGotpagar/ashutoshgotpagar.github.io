@@ -161,6 +161,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'POST /trash/restore':
 			return send(res, 200, await new Trash(root, posts).restore(url.searchParams.get('id') ?? ''));
 
+		// Delete forever (?id=) and Empty trash (?all=1) (ASH-86). Neither one is the default.
+		case 'DELETE /trash': {
+			const trash = new Trash(root, posts);
+			const id = url.searchParams.get('id');
+			if (id) return send(res, 200, { item: await trash.forget(id) });
+			if (url.searchParams.get('all') === '1') return send(res, 200, { gone: await trash.empty() });
+			throw new HttpError(400, 'Say which item (id=…) or all=1.');
+		}
+
 		case 'POST /new': {
 			const { title, description, plannedDate, status } = JSON.parse((await readBody(req)).toString('utf8'));
 			const created = await posts.create(

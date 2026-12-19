@@ -1,6 +1,7 @@
 // The /write page's trash (ASH-78, decision 0019). Deleting a post moves it and everything that
 // belongs to it into .writer/trash/<slug>--<time>/ for 30 days; Restore moves it all back. Old
-// items are cleared when the dev server starts and whenever the trash is listed.
+// items are cleared when the dev server starts and whenever the trash is listed. Delete forever
+// and Empty trash clear items sooner (ASH-86).
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +9,8 @@ import { HttpError, type PostData, Posts, assertSlug } from './posts';
 
 export const TRASH_DAYS = 30;
 const DAY = 86_400_000;
+/** A trash item's folder name: <slug>--<ms when deleted>. */
+const ITEM_ID = /^[a-z0-9][a-z0-9-]*--\d+$/;
 
 export interface TrashItem {
 	id: string;
@@ -66,7 +69,7 @@ export class Trash {
 	}
 
 	private folder(id: string) {
-		if (!/^[a-z0-9][a-z0-9-]*--\d+$/.test(id)) throw new HttpError(400, `Invalid trash item: ${id}`);
+		if (!ITEM_ID.test(id)) throw new HttpError(400, `Invalid trash item: ${id}`);
 		return path.join(this.dir, id);
 	}
 
@@ -136,6 +139,27 @@ export class Trash {
 		}
 		await fs.rm(folder, { recursive: true, force: true });
 		return item;
+	}
+
+	/** Delete forever: removes one item from the trash for good. */
+	async forget(id: string): Promise<TrashItem> {
+		const folder = this.folder(id);
+		const meta = await fs.readFile(path.join(folder, 'meta.json'), 'utf8').catch(() => null);
+		if (!meta) throw new HttpError(404, 'That post is no longer in the trash.');
+		await fs.rm(folder, { recursive: true, force: true });
+		return JSON.parse(meta);
+	}
+
+	/** Empty trash: removes every item for good, and keeps the trash folder. Returns how many went. */
+	async empty(): Promise<number> {
+		const ids = await fs.readdir(this.dir).catch(() => [] as string[]);
+		let gone = 0;
+		for (const id of ids) {
+			if (!ITEM_ID.test(id)) continue; // only items this class made
+			await fs.rm(path.join(this.dir, id), { recursive: true, force: true });
+			gone++;
+		}
+		return gone;
 	}
 
 	/** Clears items deleted more than TRASH_DAYS ago. Returns how many went. */
