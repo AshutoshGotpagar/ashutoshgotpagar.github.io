@@ -1696,8 +1696,10 @@ export function createAssistant(host: Host) {
 	}
 
 	type TodoChange = { add?: string[]; tick?: string[]; untick?: string[]; clearDone?: boolean };
+	/** Changes are sent one after another, so a quick tick then Clear done reach the server in that order. */
+	let todoQueue: Promise<unknown> = Promise.resolve();
 
-	async function changeTodo(change: TodoChange) {
+	function changeTodo(change: TodoChange) {
 		const slug = host.slug();
 		if (!slug) return;
 		const { add = [], tick = [], untick = [] } = change;
@@ -1705,6 +1707,12 @@ export function createAssistant(host: Host) {
 		todo = [...todo.filter((t) => !tick.includes(t)), ...[...add, ...untick].filter((t) => !todo.includes(t))];
 		doneItems = change.clearDone ? [] : [...doneItems.filter((t) => !untick.includes(t)), ...tick.filter((t) => !doneItems.includes(t))];
 		showTodoCount();
+		const run = todoQueue.then(() => sendTodo(slug, change));
+		todoQueue = run.catch(() => {});
+		return run;
+	}
+
+	async function sendTodo(slug: string, change: TodoChange) {
 		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`, { method: 'POST', body: JSON.stringify(change) })
 			.then((r) => (r.ok ? r.json() : null))
 			.catch(() => null);
