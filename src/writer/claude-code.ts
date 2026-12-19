@@ -202,7 +202,10 @@ The blog is public. Never put private details into a suggestion: email addresses
 						if (block.type !== 'tool_use' || seen.has(block.id)) continue;
 						seen.add(block.id);
 						if (block.name?.startsWith(MCP_PREFIX)) hooks.card(block.id, block.name.slice(MCP_PREFIX.length), block.input);
-						else if (LOGGED_TOOLS.includes(block.name)) reads.set(block.id, describeRead(block.name, block.input ?? {}));
+						else if (LOGGED_TOOLS.includes(block.name)) {
+							reads.set(block.id, describeRead(block.name, block.input ?? {}));
+							hooks.status?.(describeDoing(block.name, block.input ?? {}));
+						}
 					}
 				}
 				if (event.type === 'user') {
@@ -280,6 +283,18 @@ function describeRead(tool: string, input: any) {
 	if (tool === 'WebSearch') return `Searched the web for "${input.query ?? ''}"`;
 	if (tool === 'WebFetch') return `Opened ${String(input.url ?? '').replace(/^https?:\/\//, '')}`;
 	return tool;
+}
+
+/** The status line while a read runs: "Reading README.md…". Short, so it fits on one line. */
+function describeDoing(tool: string, input: any) {
+	const where = String(input.file_path ?? input.path ?? '');
+	const name = where.split('/').filter(Boolean).at(-1) ?? '';
+	if (tool === 'Read') return `Reading ${name || 'a file'}…`;
+	if (tool === 'Grep') return sourcesFolder(where) || sourceFile(where) ? 'Searching the sources…' : 'Searching your notes…';
+	if (tool === 'Glob') return 'Looking through the files…';
+	if (tool === 'WebSearch') return 'Searching the web…';
+	if (tool === 'WebFetch') return `Opening ${String(input.url ?? '').replace(/^https?:\/\//, '').split('/')[0] || 'a page'}…`;
+	return 'Working…';
 }
 
 const join = (p: SystemParts) => `${p.base}\n\n${p.context}\n\n${p.rules}`;

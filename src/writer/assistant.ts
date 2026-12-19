@@ -42,9 +42,56 @@ type Card = {
 	value?: string;
 };
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
-type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
+/** `at`: when it was sent (ISO), shown on hover. */
+type Mine = { kind: 'user'; text: string; message?: string; selection?: string; at?: string };
+type Reply = { kind: 'assistant'; text: string; at?: string };
+/** activity: something Claude looked at (a file, a search). error: the turn failed, so it offers Retry. */
+type Note = { kind: 'note'; text: string; activity?: boolean; error?: boolean };
 type BriefNote = { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
-type Item = Mine | { kind: 'assistant' | 'note'; text: string } | Card | Compacted | BriefNote;
+type Item = Mine | Reply | Note | Card | Compacted | BriefNote;
+
+/** Chats saved before ASH-65 have unflagged activity lines; they all start like this. */
+const LOOKED = /^(Read|Searched|Listed|Opened) /;
+const isActivity = (it: Item): boolean => it.kind === 'note' && !it.error && (!!it.activity || LOOKED.test(it.text));
+
+/** What an item looks like on screen, so an unchanged one keeps its element (`before` is the server's). */
+const sigOf = (parts: Item[], extra = '') => extra + JSON.stringify(parts, (k, v) => (k === 'before' ? undefined : v));
+
+/** "14:05", or "18 Dec, 14:05" for an older message: the time shown on hover. */
+function when(iso: string) {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return '';
+	const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+/**
+ * An error as he'd say it, with the raw text kept for Details: "Claude couldn't answer (error 400)."
+ * Errors the app words itself ("Rate limited by the Claude API…") are plain already.
+ */
+function plainError(message: string): { plain: string; detail?: string } {
+	const api = message.match(/^Claude API error (\d+)/);
+	if (api) return { plain: `Claude couldn't answer (error ${api[1]}).`, detail: message };
+	if (message.length > 200 || /\(path: |type: \w+_error|^\s*[{[]/.test(message)) return { plain: "Claude couldn't answer.", detail: message };
+	return { plain: message };
+}
+
+/** Puts a Copy button on each code block of a rendered reply. Clicks are handled once, on the log. */
+function decorateCode(root: HTMLElement) {
+	for (const pre of root.querySelectorAll('pre')) {
+		if (pre.parentElement?.classList.contains('code-block')) continue;
+		const wrap = document.createElement('div');
+		wrap.className = 'code-block';
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.className = 'code-copy';
+		b.dataset.act = 'copy-code';
+		b.textContent = 'Copy';
+		b.title = 'Copy this code';
+		pre.replaceWith(wrap);
+		wrap.append(pre, b);
+	}
+}
 type AgentInfo = { id: string; label: string; intro: string; starters: { label: string; message: string }[]; model: string; effort: string };
 
 /** 41k, 950, 1.2M: token counts as people read them. */
@@ -114,6 +161,17 @@ export function createAssistant(host: Host) {
 	let review: { ids: string[]; at: number } | null = null;
 	/** How to undo cards applied in this session: the post before and after, and what changed. */
 	const undos = new Map<string, { before: PMNode; after: PMNode; at: number; inserted: string; original: Fragment }>();
+	/**
+	 * What the log shows (ASH-65): each block's first item, what it looked like, and its element.
+	 * renderAll() keeps the element of every block that hasn't changed, so a finished reply only
+	 * draws the new turn instead of the whole chat.
+	 */
+	let shown = new Map<Item, { sig: string; el: HTMLElement }>();
+	/** The reply streaming in now: its element is kept up to date by follow(), not rebuilt. */
+	let live: Item | null = null;
+	/** A reply that failed before the server could save it: shown at the end of the chat, with Retry. */
+	let failed: { message: string; detail?: string; retry: () => void } | null = null;
+	let failEl: HTMLElement = document.createElement('div');
 
 	const withView = <T>(fn: (view: EditorView, ctx: any) => T): T | null => {
 		const crepe = host.crepe();
@@ -576,6 +634,7 @@ export function createAssistant(host: Host) {
 		loadedFor = k;
 		const gen = ++loadGen;
 		items = [];
+		failed = null;
 		renderAll();
 		return (loading = loadThread(k, gen));
 	}
@@ -713,6 +772,7 @@ export function createAssistant(host: Host) {
 		stick = true;
 		loadedFor = null;
 		items = [];
+		failed = null;
 		renderTabs();
 		renderAll();
 		setUsage(0, 0);
@@ -783,22 +843,98 @@ export function createAssistant(host: Host) {
 			.join('\n');
 	}
 
-	/** Re-renders the whole chat. Keeps his reading position unless he was at the bottom. */
-	function renderAll() {
-		const keep = stick ? null : log.scrollTop;
+	type Block = { key: Item; sig: string; build: () => HTMLElement };
+
+	/**
+	 * The chat as blocks: one per item, except that a turn's activity lines become one block, and
+	 * so do its brief notes, each where the first of them was.
+	 */
+	function blocks(): Block[] {
+		const out: Block[] = [];
 		const lastCompacted = items.findLastIndex((it) => it.kind === 'compacted');
 		const lastMine = items.findLastIndex((it) => it.kind === 'user');
-		const els = items.map((it, i) => renderItem(it, i, { editable: i > lastCompacted, last: i === lastMine }));
-		log.replaceChildren(...els);
+		const end = items.at(-1);
+		let looked: Note[] | null = null;
+		let noted: BriefNote[] | null = null;
+		const lists: [Block, Item[]][] = [];
+		items.forEach((it, i) => {
+			if (it.kind === 'user') looked = noted = null;
+			if (isActivity(it)) {
+				if (looked) return void looked.push(it as Note);
+				const list: Note[] = (looked = [it as Note]);
+				const b: Block = { key: it, sig: '', build: () => renderActivity(list) };
+				lists.push([b, list]);
+				return void out.push(b);
+			}
+			if (it.kind === 'brief') {
+				if (noted) return void noted.push(it);
+				const list: BriefNote[] = (noted = [it]);
+				const b: Block = { key: it, sig: '', build: () => renderBriefNotes(list) };
+				lists.push([b, list]);
+				return void out.push(b);
+			}
+			if (it.kind === 'card') return void out.push({ key: it, sig: sigOf([it]), build: () => renderCard(it) });
+			const opts = {
+				editable: i > lastCompacted,
+				last: i === lastMine,
+				// After a stop, Retry stays on his message; after an error, it's on the error.
+				pinned: i === lastMine && end?.kind === 'note' && !end.error && !isActivity(end),
+				retry: it === end && it.kind === 'note' && !!it.error && lastMine >= 0,
+			};
+			out.push({ key: it, sig: sigOf([it], `${i}:${+opts.editable}${+opts.last}${+opts.pinned}${+opts.retry}`), build: () => renderItem(it, i, opts) });
+		});
+		for (const [b, list] of lists) b.sig = sigOf(list);
+		return out;
+	}
+
+	/**
+	 * Draws the chat, keeping the element of every block that hasn't changed (ASH-65): appending a
+	 * reply to a long chat touches only the new turn. Keeps his reading position unless he was at the bottom.
+	 */
+	function renderAll() {
+		const keep = stick ? null : log.scrollTop;
+		working.remove();
+		failEl.remove();
+		log.querySelectorAll(':scope > .card-group').forEach((g) => g.remove());
+		const next = new Map<Item, { sig: string; el: HTMLElement }>();
+		const els = blocks().map((b) => {
+			const old = shown.get(b.key);
+			const fresh = old && old.el.parentNode === log && (old.sig === b.sig || b.key === live);
+			const el = fresh ? old.el : b.build();
+			// A group that grew while he had it open stays open.
+			if (!fresh && old?.el instanceof HTMLDetailsElement && el instanceof HTMLDetailsElement) el.open = old.el.open;
+			next.set(b.key, { sig: b.sig, el });
+			return el;
+		});
+		shown = next;
+		const keepEls = new Set<Element>(els);
+		for (const child of [...log.children]) if (!keepEls.has(child)) child.remove();
+		let at = log.firstElementChild;
+		for (const el of els) {
+			if (el === at) at = at.nextElementSibling;
+			else log.insertBefore(el, at);
+		}
 		renderGroups();
 		if (review) paintReview(false);
 		scheduleMarks();
+		if (failed) log.append(renderFailure(failed));
 		if (busy) log.append(working);
-		intro.hidden = items.length > 0;
+		intro.hidden = items.length > 0 || !!failed;
 		startersEl.hidden = !startersEl.childElementCount || !items.length;
 		countHere();
 		if (keep === null) scrollDown(true);
-		else log.scrollTop = keep;
+		else {
+			log.scrollTop = keep;
+			if (busy) scrollDown(); // new content below: offer "↓ New"
+		}
+	}
+
+	/**
+	 * Server items that look the same as the ones on screen are swapped for those, so their
+	 * elements (and the cards' click handlers, which hold the item) carry on.
+	 */
+	function adopt(next: Item[]): Item[] {
+		return next.map((it, i) => (items[i] && items[i].kind === it.kind && sigOf([items[i]]) === sigOf([it]) ? items[i] : it));
 	}
 
 	/** Each reply's cards: everything between two of his messages. */
@@ -1031,21 +1167,43 @@ export function createAssistant(host: Host) {
 	}
 	jumpBtn.addEventListener('click', () => scrollDown(true));
 
+	// Copy on a reply's code block: the code only, as plain text.
+	log.addEventListener('click', (e) => {
+		const b = (e.target as Element).closest<HTMLButtonElement>('.code-copy');
+		const code = b?.parentElement?.querySelector('pre')?.textContent;
+		if (!b || code == null) return;
+		navigator.clipboard.writeText(code.replace(/\n$/, '')).then(
+			() => {
+				b.textContent = 'Copied';
+				window.setTimeout(() => (b.textContent = 'Copy'), 1500);
+			},
+			() => host.toast("Couldn't copy.", true),
+		);
+	});
+
 	/** A quiet line at the bottom while Claude is still working, even after it starts writing. */
 	const working = document.createElement('div');
 	working.className = 'msg thinking';
 	function setWorking(text: string) {
-		working.textContent = text;
-		log.append(working); // always the last thing in the chat
+		if (working.textContent !== text) working.textContent = text;
+		if (log.lastElementChild !== working) log.append(working); // always the last thing in the chat
 	}
 
-	function renderItem(it: Item, index = -1, opts: { editable?: boolean; last?: boolean } = {}): HTMLElement {
+	function renderItem(
+		it: Item,
+		index = -1,
+		opts: { editable?: boolean; last?: boolean; pinned?: boolean; retry?: boolean } = {},
+	): HTMLElement {
 		if (it.kind === 'card') return renderCard(it);
 		if (it.kind === 'compacted') return renderCompacted(it);
-		if (it.kind === 'brief') return renderBriefNote(it);
+		if (it.kind === 'brief') return renderBriefNotes([it]);
 		if (it.kind === 'note') {
+			if (it.error) {
+				const p = plainError(it.text);
+				return renderError(p.plain, opts.retry ? retryLast : null, p.detail);
+			}
 			const el = document.createElement('div');
-			el.className = 'msg note';
+			el.className = isActivity(it) ? 'msg note activity' : 'msg note';
 			el.textContent = it.text;
 			return el;
 		}
@@ -1054,8 +1212,10 @@ export function createAssistant(host: Host) {
 		if (index >= 0) turn.dataset.index = String(index);
 		const el = document.createElement('div');
 		el.className = `msg ${it.kind}`;
-		if (it.kind === 'assistant') el.innerHTML = render(it.text);
-		else el.textContent = it.text;
+		if (it.kind === 'assistant') {
+			el.innerHTML = render(it.text);
+			decorateCode(el);
+		} else el.textContent = it.text;
 		const actions = document.createElement('div');
 		actions.className = 'msg-actions';
 		const action = (label: string, title: string, fn: () => void) => {
@@ -1069,10 +1229,8 @@ export function createAssistant(host: Host) {
 		if (it.kind === 'user' && index >= 0) {
 			if (opts.editable) action('Edit', 'Change this message and send it again', () => startEdit(turn, it, index));
 			if (opts.last) action('Retry', 'Send this message again', () => resend(index, it.message ?? it.text, it.message ? it.text : undefined, it.selection));
-			// After a stop or an error, Retry stays visible without hovering.
-			if (opts.last && items.at(-1)?.kind === 'note') {
-				turn.classList.add('last-mine');
-			}
+			// After a stop, Retry stays visible without hovering.
+			if (opts.pinned) turn.classList.add('last-mine');
 		}
 		action('Copy', it.kind === 'user' ? 'Copy this message' : 'Copy this reply as Markdown', () =>
 			navigator.clipboard.writeText(it.kind === 'user' ? (it.message ?? it.text) : it.text).then(
@@ -1080,30 +1238,148 @@ export function createAssistant(host: Host) {
 				() => host.toast("Couldn't copy.", true),
 			),
 		);
+		const shownAt = it.at ? when(it.at) : '';
+		if (shownAt) {
+			const t = document.createElement('time');
+			t.dateTime = it.at!;
+			t.textContent = shownAt;
+			t.title = new Date(it.at!).toLocaleString();
+			actions.prepend(t);
+		}
 		turn.append(el, actions);
 		return turn;
 	}
 
-	/** A quiet line where Claude noted something in the brief or profile; opens it on click. */
-	function renderBriefNote(it: BriefNote): HTMLElement {
-		const el = document.createElement('button');
-		el.type = 'button';
-		el.className = 'brief-note';
-		el.title = it.target === 'brief' ? 'Open the brief' : 'Open what Claude knows about you';
-		const head = document.createElement('span');
-		head.className = 'brief-head';
-		head.textContent = `${it.target === 'brief' ? 'Noted in the brief' : 'Noted about you'} · ${it.section}`;
-		el.append(head);
-		for (const [sign, list] of [['+', it.added], ['−', it.removed]] as const) {
-			for (const text of list) {
-				const line = document.createElement('span');
-				line.className = sign === '+' ? 'added' : 'removed';
-				line.textContent = `${sign} ${text}`;
-				el.append(line);
-			}
+	/** Retry after an error: sends his last message again, in place of the failed turn. */
+	function retryLast() {
+		const i = items.findLastIndex((it) => it.kind === 'user');
+		const m = items[i] as Mine | undefined;
+		if (m) resend(i, m.message ?? m.text, m.message ? m.text : undefined, m.selection);
+	}
+
+	/** An error in the chat (ASH-65): what went wrong, and Retry when there's something to retry. */
+	function renderError(message: string, retry: (() => void) | null, detail?: string): HTMLElement {
+		const el = document.createElement('div');
+		el.className = 'msg error';
+		el.setAttribute('role', 'alert');
+		const text = document.createElement('span');
+		text.className = 'error-text';
+		text.textContent = message;
+		el.append(text);
+		if (detail) {
+			const more = document.createElement('details');
+			more.className = 'error-detail';
+			const summary = document.createElement('summary');
+			summary.textContent = 'Details';
+			const code = document.createElement('code');
+			code.textContent = detail;
+			more.append(summary, code);
+			el.append(more);
 		}
-		el.addEventListener('click', () => openNotes(it.target));
+		if (retry) {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.className = 'small';
+			b.dataset.act = 'retry';
+			b.textContent = 'Retry';
+			b.title = 'Send your last message again';
+			b.addEventListener('click', retry);
+			el.append(b);
+		}
 		return el;
+	}
+
+	/** The error of a reply that never reached the saved chat: always the last thing but the status line. */
+	function renderFailure(f: NonNullable<typeof failed>) {
+		failEl = renderError(
+			f.message,
+			() => {
+				failed = null;
+				failEl.remove();
+				f.retry();
+			},
+			f.detail,
+		);
+		failEl.classList.add('failed');
+		return failEl;
+	}
+
+	/**
+	 * A turn's activity as one quiet line (ASH-65): a single read shows as itself; more become
+	 * "Looked at 4 sources ▸", which opens the list.
+	 */
+	function renderActivity(list: Note[]): HTMLElement {
+		if (list.length === 1) return renderItem(list[0]);
+		const el = document.createElement('details');
+		el.className = 'activity';
+		const summary = document.createElement('summary');
+		const blocked = list.filter((n) => n.text.endsWith('(blocked)')).length;
+		summary.textContent = `Looked at ${list.length} sources${blocked ? ` · ${blocked} blocked` : ''}`;
+		const ul = document.createElement('ul');
+		for (const n of list) {
+			const li = document.createElement('li');
+			li.textContent = n.text;
+			ul.append(li);
+		}
+		el.append(summary, ul);
+		return el;
+	}
+
+	/**
+	 * A turn's notes in the brief and profile as one quiet line (ASH-65): "Noted 3 things in the
+	 * brief ▸" opens to what changed, with a button to open the brief itself.
+	 */
+	function renderBriefNotes(list: BriefNote[]): HTMLElement {
+		const el = document.createElement('details');
+		el.className = 'brief-notes';
+		const summary = document.createElement('summary');
+		summary.textContent = briefSummary(list);
+		el.append(summary);
+		const body = document.createElement('div');
+		body.className = 'brief-body';
+		for (const it of list) {
+			const note = document.createElement('div');
+			note.className = 'brief-note';
+			const head = document.createElement('span');
+			head.className = 'brief-head';
+			head.textContent = `${it.target === 'brief' ? 'Brief' : 'About you'} · ${it.section}`;
+			note.append(head);
+			for (const [sign, lines] of [['+', it.added], ['−', it.removed]] as const) {
+				for (const text of lines) {
+					const line = document.createElement('span');
+					line.className = sign === '+' ? 'added' : 'removed';
+					line.textContent = `${sign} ${text}`;
+					note.append(line);
+				}
+			}
+			body.append(note);
+		}
+		const open = document.createElement('div');
+		open.className = 'brief-open';
+		for (const target of ['brief', 'profile'] as const) {
+			if (!list.some((it) => it.target === target)) continue;
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.className = 'small quiet';
+			b.dataset.act = `open-${target}`;
+			b.textContent = target === 'brief' ? 'Open the brief' : 'Open what Claude knows about you';
+			b.addEventListener('click', () => openNotes(target));
+			open.append(b);
+		}
+		body.append(open);
+		el.append(body);
+		return el;
+	}
+
+	/** "Noted 3 things in the brief", "Noted 1 thing about you", or both. */
+	function briefSummary(list: BriefNote[]) {
+		const count = (t: BriefNote['target']) => list.filter((b) => b.target === t).reduce((n, b) => n + b.added.length + b.removed.length, 0);
+		const things = (n: number) => `${n} thing${n === 1 ? '' : 's'}`;
+		const brief = count('brief');
+		const me = count('profile');
+		const what = [brief ? `${things(brief)} in the brief` : '', me ? `${things(me)} about you` : ''].filter(Boolean).join(' and ');
+		const removedOnly = list.every((b) => !b.added.length);
+		return `${removedOnly ? 'Took out' : 'Noted'} ${what || 'nothing'}`;
 	}
 
 	/** A divider where the conversation was compacted; the summary opens below it. */
@@ -1116,6 +1392,7 @@ export function createAssistant(host: Host) {
 		const body = document.createElement('div');
 		body.className = 'compact-summary';
 		body.innerHTML = render(it.summary);
+		decorateCode(body);
 		el.append(label, body);
 		return el;
 	}
@@ -1360,7 +1637,12 @@ export function createAssistant(host: Host) {
 	}
 
 	function rerenderCard(card: Card) {
-		cardEl(card)?.replaceWith(renderCard(card));
+		const old = cardEl(card);
+		if (old) {
+			const el = renderCard(card);
+			old.replaceWith(el);
+			shown.set(card, { sig: sigOf([card]), el });
+		}
 		countHere();
 		renderGroups();
 		if (review) paintReview(false);
@@ -1568,10 +1850,18 @@ export function createAssistant(host: Host) {
 		if (opts.rewindTo !== undefined) items = items.slice(0, opts.rewindTo);
 		const mine: Mine = { kind: 'user', text: label || message, ...(label && label !== message ? { message } : {}), ...(sel ? { selection: sel } : {}) };
 		items.push(mine);
+		const at = items.length - 1;
+		failed = null;
 		stick = true;
 		setBusy(true);
 		renderAll();
-		setWorking('Claude is thinking…');
+		setWorking('Thinking…');
+		// If it fails: send it again in place of the saved message, or afresh if it never got saved.
+		const saved = () => {
+			const i = items.findLastIndex((it) => it.kind === 'user');
+			return i === at && (items[i] as Mine).text === mine.text;
+		};
+		const retry = () => (saved() ? resend(at, message, label, sel) : send(message, label, { selection: sel, rewindTo: opts.rewindTo }));
 		const k = currentKey()!;
 		const res = fetch(`/__writer/ai/chat?${qs(k)}`, {
 			method: 'POST',
@@ -1585,7 +1875,7 @@ export function createAssistant(host: Host) {
 			}),
 		});
 		setTimeout(refreshTabs, 300);
-		await follow(k, res);
+		await follow(k, res, { retry, saved, what: mine.text });
 		return true;
 	}
 
@@ -1598,25 +1888,37 @@ export function createAssistant(host: Host) {
 	async function attach(k: string) {
 		if (busy) return;
 		setBusy(true);
-		setWorking('Claude is still answering…');
-		await follow(k, fetch(`/__writer/ai/stream?${qs(k)}`));
+		setWorking('Still answering…');
+		await follow(k, fetch(`/__writer/ai/stream?${qs(k)}`), { retry: () => resync(k), saved: () => true });
 	}
 
-	/** Renders a reply's events as they arrive. Leaving (another post) just stops watching. */
-	async function follow(k: string, request: Promise<Response>) {
+	/**
+	 * Renders a reply's events as they arrive. Leaving (another post) just stops watching. The
+	 * status line says what Claude is doing; a failure shows in the chat, with `retry` (ASH-65).
+	 */
+	async function follow(k: string, request: Promise<Response>, turn: { retry: () => void; saved: () => boolean; what?: string }) {
 		following?.abort();
 		const watching = (following = new AbortController());
-		let reply: { item: Item & { kind: 'assistant' }; el: HTMLElement } | null = null;
+		let reply: { item: Reply; el: HTMLElement } | null = null;
 		let frame = 0;
+		let error = '';
 		const flush = () => {
 			frame = 0;
-			if (reply) reply.el.innerHTML = render(reply.item.text);
+			if (reply) {
+				reply.el.innerHTML = render(reply.item.text);
+				decorateCode(reply.el);
+			}
 			scrollDown();
 		};
-		const add = (it: Item, el: HTMLElement) => {
+		/** Ends the paragraph being written: what comes next is a new item. */
+		const close = () => {
+			if (frame) flush();
+			reply = null;
+			live = null;
+		};
+		const add = (it: Item) => {
 			items.push(it);
-			log.insertBefore(el, working);
-			scrollDown();
+			renderAll();
 		};
 		try {
 			const res = await request;
@@ -1638,57 +1940,70 @@ export function createAssistant(host: Host) {
 					const event = JSON.parse(line);
 					if (event.t === 'text') {
 						if (!reply) {
-							const it = { kind: 'assistant' as const, text: '' };
-							const el = document.createElement('div');
-							el.className = 'msg assistant';
-							reply = { item: it, el };
-							add(it, el);
-							setWorking('Claude is still working…');
+							const it: Reply = { kind: 'assistant', text: '' };
+							live = it;
+							add(it);
+							reply = { item: it, el: shown.get(it)!.el.querySelector<HTMLElement>('.msg')! };
 						}
+						setWorking('Writing…');
 						reply.item.text += event.text;
 						if (!frame) frame = requestAnimationFrame(flush);
+					} else if (event.t === 'status') {
+						setWorking(event.text);
 					} else if (event.t === 'card') {
-						if (frame) flush();
-						reply = null;
-						add(event.card, renderCard(event.card));
+						close();
+						add(event.card);
+						setWorking('Writing suggestions…');
 					} else if (event.t === 'activity') {
-						if (frame) flush();
-						reply = null;
-						add({ kind: 'note', text: event.text }, renderItem({ kind: 'note', text: event.text }));
+						close();
+						add({ kind: 'note', text: event.text, ...(LOOKED.test(event.text) ? { activity: true } : {}) });
 					} else if (event.t === 'error') {
+						close();
 						if (event.setup) {
 							ready = false;
 							showSetup(event.message);
 						}
-						add({ kind: 'note', text: event.message }, renderItem({ kind: 'note', text: event.message }));
+						error = event.message;
+						add({ kind: 'note', text: event.message, error: true });
 					} else if (event.t === 'compacting') {
-						if (frame) flush();
-						reply = null;
+						close();
 						setWorking('Compacting the conversation…');
-						} else if (event.t === 'compacted') {
-							add(event.item, renderCompacted(event.item));
-						} else if (event.t === 'brief') {
-							if (frame) flush();
-							reply = null;
-							add(event.item, renderBriefNote(event.item));
-							if (event.item.target === 'brief' && event.item.section === 'To do') refreshTodo();
+					} else if (event.t === 'compacted') {
+						add(event.item);
+					} else if (event.t === 'brief') {
+						close();
+						if (!event.item.added.length && !event.item.removed.length) continue;
+						add(event.item);
+						setWorking('Taking notes…');
+						if (event.item.target === 'brief' && event.item.section === 'To do') refreshTodo();
 					} else if (event.t === 'done') {
 						setUsage(event.total, event.context ?? context);
 					}
 				}
 			}
-			if (frame) flush();
+			close();
 		} catch (err) {
-			if (!watching.signal.aborted) host.toast(`Claude: ${(err as Error).message}`, true);
+			close();
+			if (!watching.signal.aborted) error = (err as Error).message;
 		} finally {
 			if (following === watching) following = null;
 			// Still on this post: show the conversation exactly as the server saved it (this also adds
 			// Edit, Retry and Copy). On another post, that post's own state was loaded instead.
 			// Busy until then, so nothing can be clicked on a chat that is about to be re-rendered.
-				if (!watching.signal.aborted && currentKey() === k) {
-					await resync(k, true);
+			if (!watching.signal.aborted && currentKey() === k) {
+				await resync(k, true);
+				// An error the saved chat doesn't hold (the turn failed before it was saved) stays on screen.
+				const end = items.at(-1);
+				const saved = turn.saved();
+				if (error && !(saved && end?.kind === 'note' && end.error)) {
+					const what = turn.what && turn.what.length > 60 ? `${turn.what.slice(0, 60)}…` : turn.what;
+					const p = plainError(error);
+					failed = { message: saved || !what ? p.plain : `Couldn't send “${what}”. ${p.plain}`, detail: p.detail, retry: turn.retry };
+					renderAll();
 				}
-				refreshTabs();
+				if (error && layout.pane() !== 'claude') host.toast(`Claude: ${error}`, true);
+			}
+			refreshTabs();
 		}
 	}
 
@@ -1698,7 +2013,7 @@ export function createAssistant(host: Host) {
 			const body = await (await fetch(`/__writer/ai/thread?${qs(k)}`)).json();
 			if (currentKey() !== k) return;
 			if (finished) setBusy(false);
-			items = body.display ?? [];
+			items = adopt(body.display ?? []);
 			setUsage(body.cost ?? total, body.context ?? context);
 			renderAll();
 			if (body.busy) attach(k);
@@ -2294,6 +2609,7 @@ export function createAssistant(host: Host) {
 			setMark('claude-focus', []);
 			loadedFor = null;
 			items = [];
+			failed = null;
 			if (agentList.length) renderTabs();
 			renderAll();
 			setUsage(0, 0);

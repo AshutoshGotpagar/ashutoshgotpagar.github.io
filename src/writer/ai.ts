@@ -34,8 +34,9 @@ export interface Snapshot {
 
 export type DisplayItem =
 	/** `text` is what the panel shows (a chip's label); `message` is what was sent, when it differs. */
-	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot }
-	| { kind: 'assistant'; text: string }
+	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot; at?: string }
+	/** `at`: when it was sent or started (ISO), shown on hover. */
+	| { kind: 'assistant'; text: string; at?: string }
 	/**
 	 * rejected: "Don't suggest again" put it under Rejected; later: "Save for later" put it under To do.
 	 * value: the title or description he settled on with a set_field card; kept: he kept his own (decision 0021).
@@ -51,7 +52,8 @@ export type DisplayItem =
 			kept?: boolean;
 			value?: string;
 	  }
-	| { kind: 'note'; text: string }
+	/** activity: something Claude looked at (a file, a search). error: the turn failed; the panel offers Retry. */
+	| { kind: 'note'; text: string; activity?: true; error?: true }
 	/** The conversation before this point was summarized; Claude carries on from the summary. */
 	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' }
 	/** Claude noted something in the post's brief or his profile. */
@@ -61,6 +63,8 @@ export type ChatEvent =
 	| { t: 'text'; text: string }
 	| { t: 'card'; card: Extract<DisplayItem, { kind: 'card' }> }
 	| { t: 'activity'; text: string }
+	/** What Claude is doing right now ("Reading README.md…"), for the panel's status line. Not saved. */
+	| { t: 'status'; text: string }
 	| { t: 'compacting' }
 	| { t: 'compacted'; item: Extract<DisplayItem, { kind: 'compacted' }> }
 	| { t: 'brief'; item: Extract<DisplayItem, { kind: 'brief' }> }
@@ -113,6 +117,8 @@ export interface TurnHooks {
 	card(id: string, tool: string, input: unknown): void;
 	/** Something Claude looked at, such as a file it read, shown as a quiet line in the panel. */
 	activity(text: string): void;
+	/** What Claude has started doing, such as reading a file: the panel's status line while it works. */
+	status?(text: string): void;
 }
 
 export interface Status {
@@ -821,6 +827,7 @@ export class Assistant {
 					...(input.label && input.label !== input.message ? { message: input.message } : {}),
 					...(input.selection?.trim() ? { selection: input.selection } : {}),
 					before,
+					at: new Date().toISOString(),
 				});
 				await this.save(slug, mode, thread);
 
@@ -831,7 +838,7 @@ export class Assistant {
 				let held: string | null = null;
 				const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 				const write = (delta: string) => {
-					if (!text) thread.display.push((text = { kind: 'assistant', text: '' }));
+					if (!text) thread.display.push((text = { kind: 'assistant', text: '', at: new Date().toISOString() }));
 					text.text += delta;
 					emit({ t: 'text', text: delta });
 				};
@@ -884,9 +891,10 @@ export class Assistant {
 					activity: (line) => {
 						if (text) prior = text.text;
 						text = null;
-						thread.display.push({ kind: 'note', text: line });
+						thread.display.push({ kind: 'note', text: line, activity: true });
 						emit({ t: 'activity', text: line });
 					},
+					status: (line) => emit({ t: 'status', text: line }),
 				};
 				const system = await this.chatSystem(slug, a, opts);
 				let result: TurnResult;
@@ -915,7 +923,7 @@ export class Assistant {
 				thread.reported = before.reported;
 				thread.carry = before.carry;
 				const message = signal.aborted ? 'Stopped.' : describe(err).message;
-				thread.display.push({ kind: 'note', text: message });
+				thread.display.push(signal.aborted ? { kind: 'note', text: message } : { kind: 'note', text: message, error: true });
 				if (signal.aborted) emit({ t: 'activity', text: message });
 				else emit({ t: 'error', message, setup: describe(err).setup });
 			} finally {

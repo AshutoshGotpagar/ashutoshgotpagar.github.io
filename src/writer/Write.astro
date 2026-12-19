@@ -1591,25 +1591,70 @@ import { Font } from 'astro:assets';
 					display: inline-block;
 				}
 			}
-			.brief-note {
+			/* A turn's activity and brief notes, each as one quiet line that opens (ASH-65) */
+			.activity,
+			.brief-notes {
 				align-self: flex-start;
+				max-width: 100%;
+				color: var(--muted);
+				font-size: 0.9em;
+			}
+			.activity > summary,
+			.brief-notes > summary {
+				display: inline-flex;
+				align-items: center;
+				gap: 0.35em;
+				cursor: pointer;
+				list-style: none;
+				border-radius: 5px;
+				padding: 0 0.2em;
+				margin-left: -0.2em;
+			}
+			.activity > summary::-webkit-details-marker,
+			.brief-notes > summary::-webkit-details-marker {
+				display: none;
+			}
+			.activity > summary::after,
+			.brief-notes > summary::after {
+				content: '▸';
+				font-size: 0.85em;
+				transition: transform 0.12s;
+			}
+			.activity[open] > summary::after,
+			.brief-notes[open] > summary::after {
+				transform: rotate(90deg);
+			}
+			.activity > summary:hover,
+			.brief-notes > summary:hover {
+				color: var(--text);
+			}
+			.activity > summary:focus-visible,
+			.brief-notes > summary:focus-visible {
+				outline: 2px solid var(--ring);
+				outline-offset: 1px;
+			}
+			.activity > summary::before {
+				content: '· ';
+			}
+			.activity ul {
+				margin: 0.3em 0 0;
+				padding-left: 1.1em;
+				overflow-wrap: anywhere;
+			}
+			.brief-notes .brief-body {
 				display: flex;
 				flex-direction: column;
-				align-items: flex-start;
-				justify-content: flex-start;
-				gap: 0.1em;
-				text-align: left;
+				gap: 0.4em;
+				margin-top: 0.35em;
+				padding: 0.45em 0.65em;
 				border: 1px dashed var(--line-strong);
-				background: none;
 				border-radius: 8px;
-				padding: 0.35em 0.65em;
-				font-size: 0.85em;
-				color: var(--muted);
-				max-width: 100%;
 			}
-			.brief-note:hover:not(:disabled) {
-				border-color: var(--claude);
-				background: var(--surface-2);
+			.brief-note {
+				display: flex;
+				flex-direction: column;
+				gap: 0.1em;
+				overflow-wrap: anywhere;
 			}
 			.brief-note .brief-head {
 				font-weight: 600;
@@ -1619,6 +1664,17 @@ import { Font } from 'astro:assets';
 			}
 			.brief-note .removed {
 				text-decoration: line-through;
+			}
+			.brief-open {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.3em;
+			}
+			@media (prefers-reduced-motion: reduce) {
+				.activity > summary::after,
+				.brief-notes > summary::after {
+					transition: none;
+				}
 			}
 			.overlay {
 				position: absolute;
@@ -1852,6 +1908,14 @@ import { Font } from 'astro:assets';
 				color: var(--text);
 				background: var(--hover);
 			}
+			/* When the message was sent, in the hover bar */
+			.msg-actions time {
+				align-self: center;
+				padding: 0 0.45em;
+				font-size: 0.75em;
+				color: var(--muted);
+				white-space: nowrap;
+			}
 			/* Editing one of his messages in place */
 			.edit-box {
 				align-self: stretch;
@@ -1905,11 +1969,50 @@ import { Font } from 'astro:assets';
 			.msg.assistant > :last-child {
 				margin-bottom: 0;
 			}
-			.msg.assistant pre {
+			.msg pre {
 				background: var(--surface-2);
 				padding: 0.6em;
 				border-radius: 7px;
 				overflow-x: auto;
+			}
+			/* A code block with Copy in its corner, shown on hover or focus (ASH-65) */
+			.code-block {
+				position: relative;
+				margin: 1em 0;
+			}
+			.code-block > pre {
+				margin: 0;
+			}
+			.msg > .code-block:first-child {
+				margin-top: 0;
+			}
+			.msg > .code-block:last-child {
+				margin-bottom: 0;
+			}
+			.code-copy {
+				position: absolute;
+				top: 0.35em;
+				right: 0.35em;
+				padding: 0.1em 0.5em;
+				font-size: 0.75em;
+				border: 1px solid var(--line);
+				border-radius: 5px;
+				background: var(--surface);
+				color: var(--muted);
+				opacity: 0;
+				transition: opacity 0.12s;
+			}
+			.code-block:hover .code-copy,
+			.code-copy:focus-visible {
+				opacity: 1;
+			}
+			.code-copy:hover {
+				color: var(--text);
+			}
+			@media (hover: none) {
+				.code-copy {
+					opacity: 1;
+				}
 			}
 			.msg.assistant code {
 				font-size: 0.9em;
@@ -1924,6 +2027,41 @@ import { Font } from 'astro:assets';
 			}
 			.msg.note::before {
 				content: '· ';
+			}
+			/* An error in the chat, with Retry (ASH-65) */
+			.msg.error {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 0.4em 0.7em;
+				padding: 0.45em 0.7em;
+				border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line));
+				border-left: 3px solid var(--danger);
+				border-radius: 8px;
+				background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+				font-size: 0.9em;
+			}
+			.msg.error .error-text {
+				flex: 1 1 12em;
+			}
+			.msg.error .error-detail {
+				order: 3;
+				flex-basis: 100%;
+				font-size: 0.9em;
+				color: var(--muted);
+			}
+			.msg.error .error-detail > summary {
+				cursor: pointer;
+				width: fit-content;
+			}
+			.msg.error .error-detail code {
+				display: block;
+				margin-top: 0.3em;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+			}
+			.claude.busy .msg.error button {
+				display: none;
 			}
 			/* Like Claude: a divider where the conversation was compacted, with the summary behind it */
 			.compacted {

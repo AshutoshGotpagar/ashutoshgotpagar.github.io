@@ -238,7 +238,7 @@ await openOther();
 await sleep(1500);
 await openTest();
 await sleep(1200);
-ok(await js(`document.getElementById('claude').classList.contains('busy') && document.querySelector('#claude-log .msg.thinking')?.textContent.includes('still')`), 'back on the post, the reply is still running');
+ok(await js(`document.getElementById('claude').classList.contains('busy') && ['Still answering…', 'Writing…'].includes(document.querySelector('#claude-log .msg.thinking')?.textContent)`), 'back on the post, the reply is still running');
 await replyDone('END.');
 await busyDone();
 ok(!(await notes()).includes('Stopped.'), 'switching posts did not stop the reply');
@@ -360,7 +360,8 @@ ok(interviewReq.model === 'claude-sonnet-5-5' && interviewReq.output_config?.eff
 ok(interviewReq.tools.map((t) => t.name).sort().join() === 'update_brief,update_profile', 'Interview gets only the brief and profile tools');
 ok(readFileSync(BRIEF, 'utf8').includes('- He moved the site in one weekend.'), 'the fact is saved in the brief file');
 ok(readFileSync(PROFILE, 'utf8').includes('E2E: writes on a test laptop'), 'the setup fact is saved in the profile');
-ok(await js(`[...document.querySelectorAll('#claude-log .brief-note')].some(n => n.textContent.includes('Noted in the brief · Facts') && n.textContent.includes('one weekend'))`), 'the chat shows what was noted');
+ok(await js(`[...document.querySelectorAll('#claude-log .brief-note')].some(n => n.textContent.includes('Brief · Facts') && n.textContent.includes('one weekend'))`), 'the chat shows what was noted');
+ok((await js(`[...document.querySelectorAll('#claude-log > details.brief-notes summary')].map(s => s.textContent).join('|')`)) === 'Noted 1 thing in the brief and 1 thing about you', 'the turn\'s notes are one line: "Noted 1 thing in the brief and 1 thing about you"');
 await shot('c11-interview');
 // Another tab reads the brief without the interview's conversation.
 await tab('Chat');
