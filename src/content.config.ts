@@ -24,6 +24,9 @@ const blog = defineCollection({
 			status: z.enum(STORED).optional(),
 			// Archived posts are set aside in /write: listed only under Archived, still unpublished (decision 0019).
 			archived: z.boolean().optional(),
+			// Live, but left out of the blog list, the home page, RSS and the sitemap. Its URL still
+			// works (ASH-79, decision 0022).
+			unlisted: z.boolean().optional(),
 		}),
 });
 
