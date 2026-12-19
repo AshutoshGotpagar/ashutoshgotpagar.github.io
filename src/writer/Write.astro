@@ -93,6 +93,7 @@ import { Font } from 'astro:assets';
 				<span class="spacer"></span>
 				<button id="claude-todo" class="claude-only small quiet brief-btn todo-btn" title="To do: work for this post that isn't done yet" aria-label="To do"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"></path></svg><span class="todo-label">To do</span><span id="claude-todo-count" class="todo-count" hidden></span></button>
 				<button id="claude-brief" class="claude-only small quiet brief-btn" title="Notes on this post that every tab shares">Brief</button>
+				<button id="claude-sources-btn" class="claude-only small quiet brief-btn todo-btn" title="Sources: files, pasted text and saved pages Claude can read for this post" aria-label="Sources"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg><span class="todo-label">Sources</span><span id="claude-sources-count" class="todo-count" hidden></span></button>
 				<div class="claude-only menu-wrap">
 					<button id="claude-more" type="button" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="claude-menu" title="New chat, past chats, compact, search" aria-label="More"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg></button>
 					<div id="claude-menu" class="menu" role="menu" aria-label="Chat" hidden>
@@ -167,6 +168,37 @@ import { Font } from 'astro:assets';
 						<button type="submit" class="small">Add</button>
 					</form>
 				</div>
+
+				<div id="claude-sources" class="overlay" hidden>
+					<div class="overlay-head">
+						<strong>Sources</strong>
+						<span id="claude-sources-status" class="hint sources-status" role="status" hidden></span>
+						<span class="spacer"></span>
+						<button id="claude-sources-close" type="button" class="small quiet">Close</button>
+					</div>
+					<p class="overlay-hint">Files, text and web pages for this post, shared by every tab except Publish check. Claude reads one only when your question needs it, so they don't fill up the chat. A link is fetched once and saved.</p>
+					<div class="sources-add">
+						<button id="claude-sources-file" type="button" class="small">Add file</button>
+						<button id="claude-sources-text" type="button" class="small">Paste text</button>
+						<button id="claude-sources-link" type="button" class="small">Add link</button>
+						<input id="claude-sources-input" type="file" multiple hidden />
+					</div>
+					<form id="claude-sources-link-form" class="sources-link" hidden>
+						<input id="claude-sources-url" type="url" placeholder="https://…" aria-label="Link to save" required />
+						<button type="submit" class="small primary">Save page</button>
+						<button type="button" class="small quiet" data-cancel>Cancel</button>
+					</form>
+					<form id="claude-sources-editor" class="sources-editor" hidden>
+						<input id="claude-sources-name" type="text" placeholder="Name, such as Interview notes" aria-label="Name" autocomplete="off" />
+						<textarea id="claude-sources-body" placeholder="Paste or type the text" aria-label="Text" spellcheck="true"></textarea>
+						<div class="sources-editor-actions">
+							<button type="submit" class="small primary">Save</button>
+							<button type="button" class="small quiet" data-cancel>Cancel</button>
+						</div>
+					</form>
+					<div id="claude-sources-list" class="archive-body"></div>
+				</div>
+				<div id="claude-drop" class="drop-hint" hidden><span>Drop to add as sources for this post</span></div>
 
 				<div class="composer">
 					<div id="claude-check" class="quick-check" hidden></div>
@@ -1327,6 +1359,85 @@ import { Font } from 'astro:assets';
 				display: flex;
 				gap: 0.3em;
 				flex-shrink: 0;
+			}
+			.sources-status {
+				font-size: 0.85em;
+			}
+			.sources-status[hidden] {
+				display: none;
+			}
+			.sources-add,
+			.sources-link {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.4em;
+				padding: 0.6em 1em 0;
+			}
+			.sources-link[hidden],
+			.sources-editor[hidden],
+			.archive-body[hidden] {
+				display: none;
+			}
+			.sources-link input,
+			.sources-editor input,
+			.source-rename {
+				flex: 1;
+				min-width: 0;
+				padding: 0.45em 0.6em;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--surface);
+				color: var(--text);
+				font: inherit;
+			}
+			.sources-editor {
+				flex: 1;
+				min-height: 0;
+				display: flex;
+				flex-direction: column;
+				gap: 0.5em;
+				padding: 0.6em 1em 1em;
+			}
+			.sources-editor textarea {
+				flex: 1;
+				resize: none;
+				font: 0.9em/1.55 var(--mono, ui-monospace, monospace);
+				padding: 0.7em 0.8em;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--surface);
+				color: var(--text);
+			}
+			.sources-editor-actions {
+				display: flex;
+				gap: 0.4em;
+			}
+			.source-row {
+				flex-wrap: wrap;
+			}
+			.source-row .archive-what {
+				min-width: 12em;
+			}
+			a.button.button-link {
+				font-size: 0.85em;
+				padding: 0.3em 0.65em;
+			}
+			.drop-hint {
+				position: absolute;
+				inset: 0.5em;
+				z-index: 6;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				border: 2px dashed var(--claude);
+				border-radius: 12px;
+				background: color-mix(in srgb, var(--claude-soft) 85%, transparent);
+				color: var(--claude);
+				font-weight: 600;
+				pointer-events: none;
+			}
+			.drop-hint[hidden] {
+				display: none;
 			}
 			.archive-view-head {
 				display: flex;

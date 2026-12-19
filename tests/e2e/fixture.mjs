@@ -76,6 +76,8 @@ export function makeFixture(n = 0) {
 	const chatFile = join(chatDir, 'chat.json');
 	const brief = join(ROOT, '.writer/briefs', `${slug}.md`);
 	const inline = join(ROOT, '.writer/inline', `${slug}.json`);
+	const sources = join(ROOT, '.writer/sources', slug);
+	const sourcesList = join(ROOT, '.writer/sources', `${slug}.json`);
 	return {
 		slug,
 		title,
@@ -91,6 +93,8 @@ export function makeFixture(n = 0) {
 			rmSync(chatDir, { recursive: true, force: true });
 			rmSync(brief, { force: true });
 			rmSync(inline, { force: true });
+			rmSync(sources, { recursive: true, force: true });
+			rmSync(sourcesList, { force: true });
 		},
 	};
 }
