@@ -100,7 +100,8 @@ try {
 	await waitFor(`!!document.querySelector('#claude-todo-list li.done-head button')`);
 	await js(`document.querySelector('#claude-todo-list li.done-head button').click()`);
 	await waitFor(`!document.querySelector('#claude-todo-list li.done')`);
-	const after = await todo({});
+	let after = await todo({});
+	for (let t = 0; t < 30 && after.done.length; t++) { await sleep(100); after = await todo({}); } // the page sends changes in order
 	ok(after.done.length === 0 && after.items.length === 1, `Clear done forgets ticked items (${JSON.stringify(after)})`);
 } catch (e) {
 	fails++;
