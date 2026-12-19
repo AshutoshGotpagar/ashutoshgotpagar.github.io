@@ -268,6 +268,7 @@ import { Font } from 'astro:assets';
 				--accent: #2337ff;
 				--accent-text: #ffffff;
 				--accent-soft: #eceeff;
+				--selection: #c9cfff;
 				--ring: #6f7bff;
 				--claude: #6b3fd4;
 				--claude-soft: #f3efff;
@@ -304,6 +305,7 @@ import { Font } from 'astro:assets';
 					--accent: #7d89ff;
 					--accent-text: #0c0f1a;
 					--accent-soft: #262b4d;
+					--selection: #3a4382;
 					--ring: #9aa3ff;
 					--claude: #b8a2ff;
 					--claude-soft: #2a2442;
@@ -699,7 +701,8 @@ import { Font } from 'astro:assets';
 				--crepe-color-surface-low: var(--hover);
 				--crepe-color-on-surface: var(--text);
 				--crepe-color-on-surface-variant: var(--muted);
-				--crepe-color-outline: var(--line-strong);
+				/* Crepe colours its icons (toolbars, list markers, handles) with outline, so it needs icon contrast */
+				--crepe-color-outline: var(--muted);
 				--crepe-color-primary: var(--accent);
 				--crepe-color-secondary: var(--accent-soft);
 				--crepe-color-on-secondary: var(--text-strong);
@@ -708,7 +711,7 @@ import { Font } from 'astro:assets';
 				--crepe-color-inline-code: var(--danger);
 				--crepe-color-error: var(--danger);
 				--crepe-color-hover: var(--hover);
-				--crepe-color-selected: var(--accent-soft);
+				--crepe-color-selected: var(--selection);
 				--crepe-color-inline-area: var(--surface-2);
 				--crepe-font-title: var(--font-atkinson), system-ui, sans-serif;
 				--crepe-font-default: var(--font-atkinson), system-ui, sans-serif;
@@ -753,7 +756,7 @@ import { Font } from 'astro:assets';
 				margin: 0 48px;
 				min-height: 40px;
 				padding: 0 6px;
-				border: 1px solid var(--line);
+				border: 1px solid var(--line-strong);
 				border-radius: 10px;
 				background: var(--surface-2);
 				flex-wrap: nowrap;
@@ -765,7 +768,8 @@ import { Font } from 'astro:assets';
 					-48px -10px 0 var(--surface),
 					-48px 0 0 var(--surface),
 					800px -10px 0 var(--surface),
-					800px 0 0 var(--surface);
+					800px 0 0 var(--surface),
+					0 1px 3px rgba(15, 18, 25, 0.08);
 			}
 			#editor .milkdown .milkdown-top-bar .top-bar-inner {
 				flex-wrap: nowrap;
