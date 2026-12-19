@@ -136,11 +136,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		}
 
 		case 'POST /new': {
-			const { title, description, plannedDate } = JSON.parse((await readBody(req)).toString('utf8'));
+			const { title, description, plannedDate, status } = JSON.parse((await readBody(req)).toString('utf8'));
 			const created = await posts.create(
 				String(title ?? '').trim(),
 				String(description ?? '').trim(),
 				String(plannedDate ?? ''),
+				status === 'idea' ? 'idea' : 'draft',
 			);
 			return send(res, 200, { slug: created });
 		}

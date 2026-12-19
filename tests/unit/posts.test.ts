@@ -79,4 +79,14 @@ describe('Posts: statuses', () => {
 		const slug = await posts.create('Brand new');
 		expect((await posts.read(slug)).data.status).toBe('draft');
 	});
+
+	test('+ Idea creates an Idea with its line as the description (ASH-76)', async () => {
+		const slug = await posts.create('Someday post', 'Why it matters', '', 'idea');
+		const { data } = await posts.read(slug);
+		expect(data.status).toBe('idea');
+		expect(data.draft).toBe(true);
+		expect(data.description).toBe('Why it matters');
+		await posts.write(slug, { status: 'draft' });
+		expect((await posts.read(slug)).data.status).toBe('draft');
+	});
 });
