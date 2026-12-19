@@ -15,6 +15,7 @@ import { Marked } from 'marked';
 import { findQuote, normQuote, plainText, replaceHit, stripInline, type Applied } from './apply';
 import { checkPost, describeIssues, type Issue } from './check';
 import { layout } from './layout';
+import { createSourcesPanel } from './sources-panel';
 import { confirmDialog } from './ui';
 
 export interface Host {
@@ -333,6 +334,7 @@ export function createAssistant(host: Host) {
 			`· ${part('Brief', m.brief)}`,
 			...(m.profile ? [`· ${part('About you', m.profile)}`] : []),
 			`· ${part(m.post.body ? 'Post' : 'Title and description', m.post)}`,
+			...(m.sources ? [`· ${part(`List of ${m.sources.count} source${m.sources.count === 1 ? '' : 's'}`, m.sources)}; a source's text only when Claude reads it`] : []),
 			...(billing === 'plan' ? ['Counted against your Claude plan.'] : []),
 			...(billing === 'api' && total > 0 ? [`This chat has cost about $${total.toFixed(2)}.`] : []),
 			...(m.fresh ? [] : [`Long chats are compacted automatically at ${tokens(compactAt)}; Compact in the ⋯ menu does it now.`]),
@@ -713,7 +715,7 @@ export function createAssistant(host: Host) {
 		}
 		const brief = document.createElement('p');
 		brief.className = 'tip';
-		brief.textContent = 'Every tab shares the brief: notes on this post that Claude keeps as you talk.';
+		brief.textContent = 'Every tab shares the brief, notes on this post that Claude keeps as you talk, and its Sources: files, text and pages you add for Claude to read.';
 		intro.append(brief);
 	}
 
@@ -1588,7 +1590,18 @@ export function createAssistant(host: Host) {
 		notesEl.hidden = true;
 		archiveEl.hidden = true;
 		todoEl.hidden = true;
+		sourcesPanel.close();
 	}
+
+	/** Files, pasted text and saved pages for this post (decision 0017). */
+	const sourcesPanel = createSourcesPanel({
+		slug: () => host.slug(),
+		toast: (message, error) => host.toast(message, error),
+		beforeOpen: async () => {
+			if (!notesEl.hidden && notesDirty) await saveNotes();
+			closeOverlays();
+		},
+	});
 
 	/** The brief (or his profile) as Markdown he can edit. Saved when he leaves it. */
 	async function openNotes(which: 'brief' | 'profile' = 'brief') {
@@ -1597,6 +1610,7 @@ export function createAssistant(host: Host) {
 		if (!notesEl.hidden && notesDirty) await saveNotes();
 		archiveEl.hidden = true;
 		todoEl.hidden = true;
+		sourcesPanel.close();
 		notesWhich = which;
 		for (const b of notesEl.querySelectorAll<HTMLButtonElement>('[data-which]')) b.setAttribute('aria-pressed', String(b.dataset.which === which));
 		notesHint.textContent =
@@ -1738,6 +1752,7 @@ export function createAssistant(host: Host) {
 			notesEl.hidden = true;
 		}
 		archiveEl.hidden = true;
+		sourcesPanel.close();
 		ticked.clear();
 		todoEl.hidden = false;
 		renderTodo();
@@ -1762,6 +1777,7 @@ export function createAssistant(host: Host) {
 		if (!slug) return;
 		notesEl.hidden = true;
 		todoEl.hidden = true;
+		sourcesPanel.close();
 		archiveEl.hidden = false;
 		archiveBody.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Loading…' }));
 		const list: { id: string; mode: string; title: string; archived: string; messages: number }[] = await fetch(
@@ -1923,6 +1939,7 @@ export function createAssistant(host: Host) {
 			todo = [];
 			showTodoCount();
 			refreshTodo();
+			sourcesPanel.postChanged();
 			if (layout.pane() === 'claude') load();
 		},
 	};

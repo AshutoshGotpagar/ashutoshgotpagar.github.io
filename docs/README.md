@@ -22,7 +22,7 @@ This folder records why the project is the way it is, so that settled questions 
 | [0006](decisions/0006-local-writer-page.md) | Write posts in a local /write page with a WYSIWYG editor | Accepted |
 | [0007](decisions/0007-claude-writing-assistant.md) | Claude as an editor in /write, not a ghostwriter | Accepted. Backend superseded by 0008 |
 | [0008](decisions/0008-assistant-on-claude-login.md) | Run the writing assistant on my Claude Code login | Accepted. Amended by 0009 |
-| [0009](decisions/0009-assistant-reads-my-notes.md) | Let the writing assistant read my setup notes | Accepted. Amended by 0010 |
+| [0009](decisions/0009-assistant-reads-my-notes.md) | Let the writing assistant read my setup notes | Accepted. Amended by 0010 and 0017 |
 | [0010](decisions/0010-assistant-web-search.md) | Let the writing assistant search the web | Accepted |
 | [0011](decisions/0011-compact-long-chats.md) | Compact long chats the way Claude Code does, and show the context size | Accepted |
 | [0012](decisions/0012-replies-survive-and-rewind.md) | Replies run on their own, and messages can be edited by branching the session | Accepted |
@@ -30,3 +30,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0014](decisions/0014-answer-the-ask-and-full-review.md) | Answer the way he asked; a full review from every angle; Dismiss means "not now" | Accepted |
 | [0015](decisions/0015-to-do-in-the-brief.md) | A To do section in the brief, for work agreed for later | Accepted. Placement of To do amended by 0016 |
 | [0016](decisions/0016-panel-header-menu.md) | The panel header holds what's shared; one menu for the rest; starters belong to their tab | Accepted |
+| [0017](decisions/0017-sources-for-a-post.md) | Sources for a post: files, pasted text and saved pages that Claude reads when needed | Accepted |

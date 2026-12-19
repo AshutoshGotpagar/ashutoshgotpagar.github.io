@@ -1,6 +1,6 @@
 # 0009. Let the writing assistant read my setup notes
 
-- **Status:** Accepted. Amended by 0010: web search, and pages from listed sites
+- **Status:** Accepted. Amended by 0010: web search, and pages from listed sites. Amended by 0017: each post's own sources folder
 - **Date:** 2026-12-16
 - **Issue:** ASH-48
 - **Amends:** 0008, which gave the panel no access to anything beyond the post

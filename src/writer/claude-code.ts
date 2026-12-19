@@ -6,8 +6,9 @@
 // none of your hooks or plugins), only the writer's own MCP server, and a working folder
 // outside any repo (so no CLAUDE.md). Inline rewrites get no tools at all. Panel chats may
 // read, never change, the folders in SOURCES, so Claude can check what you built before
-// suggesting details (decision 0009). Chats are resumable Claude Code sessions stored
-// under the working folder's project in ~/.claude/projects.
+// suggesting details (decision 0009), and the post's own sources folder (decision 0017).
+// Chats are resumable Claude Code sessions stored under the working folder's project in
+// ~/.claude/projects.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -70,6 +71,7 @@ const LOGGED_TOOLS = [...READ_TOOLS, ...WEB_TOOLS];
 
 export class ClaudeCodeBackend implements Backend {
 	name = 'claude-code';
+	readsSources = true;
 	private ready = { ok: false, at: 0 };
 	chatRules(opts: TurnOptions) {
 		const read = opts.read && SOURCES.length;
@@ -134,8 +136,10 @@ The blog is public. Never put private details into a suggestion: email addresses
 				},
 			},
 		};
-		const canRead = opts.read && SOURCES.length > 0;
-		const read = canRead ? ['--add-dir', ...SOURCES.map((s) => s.dir), '--disallowedTools', ...DENY.map((g) => `Read(${g})`)] : [];
+		// His notes folders, and the post's sources: the only paths Read, Grep and Glob can open.
+		const dirs = [...(opts.read ? SOURCES.map((s) => s.dir) : []), ...(opts.sources ? [opts.sources] : [])];
+		const canRead = dirs.length > 0;
+		const read = canRead ? ['--add-dir', ...dirs, '--disallowedTools', ...DENY.map((g) => `Read(${g})`)] : [];
 		const tools = [...(canRead ? READ_TOOLS : []), ...(opts.web ? WEB_TOOLS : [])];
 		const web = opts.web ? ['WebSearch', ...WEB_SITES.map((d) => `WebFetch(domain:${d})`)] : [];
 		return [
@@ -261,7 +265,15 @@ The blog is public. Never put private details into a suggestion: email addresses
 	}
 }
 
+/** A file in a post's sources folder, by its name: "notes.md" rather than the whole path. */
+const sourceFile = (p: string) => p.match(/\/\.writer\/sources\/[^/]+\/(.+)$/)?.[1];
+const sourcesFolder = (p: string) => /\/\.writer\/sources\/[^/]+\/?$/.test(p);
+
 function describeRead(tool: string, input: any) {
+	const where = String(input.file_path ?? input.path ?? '');
+	if (tool === 'Read' && sourceFile(where)) return `Read source ${sourceFile(where)}`;
+	if (tool === 'Grep' && (sourcesFolder(where) || sourceFile(where))) return `Searched ${sourceFile(where) ?? 'the sources'} for "${input.pattern ?? ''}"`;
+	if (tool === 'Glob' && sourcesFolder(where)) return 'Listed the sources';
 	if (tool === 'Read') return `Read ${tilde(String(input.file_path ?? ''))}`;
 	if (tool === 'Grep') return `Searched ${tilde(String(input.path ?? 'the notes'))} for "${input.pattern ?? ''}"`;
 	if (tool === 'Glob') return `Listed ${tilde(String(input.path ?? ''))}${input.path ? '/' : ''}${input.pattern ?? ''}`;
