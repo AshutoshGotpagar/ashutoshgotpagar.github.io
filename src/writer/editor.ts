@@ -1,4 +1,4 @@
-// Client side of the /write page: pending/published lists, new-post flow,
+// Client side of the /write page: post lists grouped by status, new-post flow,
 // WYSIWYG editor (Milkdown Crepe, saves Markdown), autosave, live preview, publish,
 // and the Claude assistant (./assistant.ts).
 import { Crepe } from '@milkdown/crepe';
@@ -10,6 +10,7 @@ import { Plugin } from '@milkdown/kit/prose/state';
 import { $prose, callCommand } from '@milkdown/kit/utils';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
+import { CHOOSABLE, type ChoosableStatus, type PostStatus, STATUSES, STATUS_GROUP, STATUS_LABEL } from '../lib/status';
 import { createAssistant } from './assistant';
 import { layout } from './layout';
 import { confirmDialog } from './ui';
@@ -20,6 +21,7 @@ interface PostData {
 	pubDate: string;
 	plannedDate: string;
 	draft: boolean;
+	status: PostStatus;
 }
 interface PostSummary extends PostData {
 	slug: string;
@@ -27,8 +29,9 @@ interface PostSummary extends PostData {
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const pendingList = $<HTMLUListElement>('pending-list');
-const publishedList = $<HTMLUListElement>('published-list');
+const listsEl = $('lists');
+const searchIn = $<HTMLInputElement>('post-search');
+const chipsEl = $('status-chips');
 const empty = $('empty');
 const wrap = $('editor-wrap');
 const editorRoot = $('editor');
@@ -76,7 +79,8 @@ const plannedIn = $<HTMLInputElement>('plannedDate');
 const pubIn = $<HTMLInputElement>('pubDate');
 const plannedField = $('planned-field');
 const pubField = $('pub-field');
-const stateBadge = $('state-badge');
+const stateBadge = $<HTMLButtonElement>('state-badge');
+const statusMenu = $('status-menu');
 const statusEl = $('status');
 const openLink = $<HTMLAnchorElement>('open-post');
 const publishBtn = $<HTMLButtonElement>('publish');
@@ -137,21 +141,97 @@ async function loadPosts() {
 	renderLists();
 }
 
-function renderLists() {
-	const drafts = posts
-		.filter((p) => p.draft)
-		.sort((a, b) => (a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || a.title.localeCompare(b.title));
-	const live = posts.filter((p) => !p.draft).sort((a, b) => b.pubDate.localeCompare(a.pubDate));
+// The list shows posts grouped by status (decision 0018). Drafts and Ready sort by target date,
+// Published newest first. Search matches the title (and the slug); a chip shows one status.
+type Filter = PostStatus | 'all';
+let filter: Filter = 'all';
 
-	const upNext = drafts.filter((p) => p.ext !== '.mdx').slice(0, 4);
+const EMPTY: Record<PostStatus, string> = {
+	idea: 'No ideas yet.',
+	draft: 'No drafts. Start one with + New post.',
+	ready: 'Nothing ready to publish.',
+	published: 'Nothing published yet.',
+};
+
+const byTarget = (a: PostSummary, b: PostSummary) =>
+	(a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || a.title.localeCompare(b.title);
+
+function grouped(): Record<PostStatus, PostSummary[]> {
+	const groups = Object.fromEntries(STATUSES.map((s) => [s, [] as PostSummary[]])) as Record<PostStatus, PostSummary[]>;
+	for (const p of posts) groups[p.status ?? (p.draft ? 'draft' : 'published')].push(p);
+	groups.idea.sort((a, b) => b.pubDate.localeCompare(a.pubDate) || a.title.localeCompare(b.title));
+	groups.draft.sort(byTarget);
+	groups.ready.sort(byTarget);
+	groups.published.sort((a, b) => b.pubDate.localeCompare(a.pubDate));
+	return groups;
+}
+
+function matches(p: PostSummary, query: string) {
+	return !query || `${p.title}\n${p.slug}`.toLowerCase().includes(query);
+}
+
+function renderChips(groups: Record<PostStatus, PostSummary[]>) {
+	const chip = (value: Filter, label: string) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.dataset.filter = value;
+		b.textContent = label;
+		b.setAttribute('aria-pressed', String(filter === value));
+		b.addEventListener('click', () => {
+			filter = filter === value ? 'all' : value;
+			renderLists();
+		});
+		return b;
+	};
+	chipsEl.replaceChildren(
+		chip('all', 'All'),
+		...STATUSES.filter((s) => groups[s].length || filter === s).map((s) => chip(s, `${STATUS_GROUP[s]} ${groups[s].length}`)),
+	);
+}
+
+function renderLists() {
+	const groups = grouped();
+	const query = searchIn.value.trim().toLowerCase();
+
+	// Up next: what is closest to going out, ready posts first. Ideas aren't started yet.
+	const upNext = [...groups.ready, ...groups.draft].filter((p) => p.ext !== '.mdx').slice(0, 4);
 	$('up-next').replaceChildren(...upNext.map(item));
 	$('up-next-wrap').hidden = upNext.length === 0;
 
-	$('pending-count').textContent = `(${drafts.length})`;
-	$('published-count').textContent = `(${live.length})`;
-	pendingList.replaceChildren(...(drafts.length ? drafts.map(item) : [none('No drafts. Start one with + New post.')]));
-	publishedList.replaceChildren(...(live.length ? live.map(item) : [none('Nothing published yet.')]));
+	renderChips(groups);
+	const sections: HTMLElement[] = [];
+	for (const status of STATUSES) {
+		if (filter !== 'all' && filter !== status) continue;
+		const all = groups[status];
+		const shown = all.filter((p) => matches(p, query));
+		// Without a search, Drafts and Published always show (with a hint when empty), and Ideas and
+		// Ready only once they have posts. With a search, only groups with matches show.
+		const keep = query ? shown.length > 0 : all.length > 0 || filter === status || status === 'draft' || status === 'published';
+		if (!keep) continue;
+		const section = document.createElement('section');
+		section.dataset.status = status;
+		const h3 = document.createElement('h3');
+		const count = document.createElement('span');
+		count.className = 'count';
+		count.textContent = query ? `(${shown.length} of ${all.length})` : `(${all.length})`;
+		h3.append(`${STATUS_GROUP[status]} `, count);
+		const ul = document.createElement('ul');
+		ul.replaceChildren(...(shown.length ? shown.map(item) : [none(EMPTY[status])]));
+		section.append(h3, ul);
+		sections.push(section);
+	}
+	if (!sections.length) sections.push(none(query ? `No posts match “${searchIn.value.trim()}”.` : 'No posts.'));
+	listsEl.replaceChildren(...sections);
 }
+
+searchIn.addEventListener('input', renderLists);
+searchIn.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && searchIn.value) {
+		e.stopPropagation();
+		searchIn.value = '';
+		renderLists();
+	}
+});
 
 function none(text: string) {
 	const li = document.createElement('li');
@@ -168,7 +248,9 @@ function item(p: PostSummary) {
 	a.textContent = p.title || p.slug;
 
 	const small = document.createElement('small');
-	if (p.draft) {
+	if (p.status === 'idea') {
+		small.textContent = p.description || 'Idea';
+	} else if (p.draft) {
 		if (p.plannedDate) {
 			const d = daysUntil(p.plannedDate);
 			small.textContent =
@@ -382,9 +464,21 @@ async function unmountEditor() {
 
 // ---------- open / save ----------
 
+const STATUS_HINT: Record<ChoosableStatus, string> = {
+	idea: 'Not started: a title and a few notes',
+	draft: 'Being written',
+	ready: 'Done, waiting to be published',
+};
+
 function showState(p: PostSummary) {
-	stateBadge.textContent = p.draft ? 'Draft' : 'Live';
-	stateBadge.className = `state ${p.draft ? 'draft' : 'live'}`;
+	const status = p.status ?? (p.draft ? 'draft' : 'published');
+	const live = status === 'published';
+	stateBadge.textContent = live ? 'Live' : STATUS_LABEL[status];
+	stateBadge.className = `state ${live ? 'live' : status}`;
+	stateBadge.dataset.status = status;
+	stateBadge.disabled = live;
+	stateBadge.title = live ? 'Published. Changing a live post\'s status comes with Unpublish.' : 'Change the status';
+	closeStatusMenu();
 	plannedField.hidden = !p.draft;
 	pubField.hidden = p.draft;
 	publishBtn.textContent = p.draft ? 'Publish' : 'Push changes';
@@ -393,6 +487,76 @@ function showState(p: PostSummary) {
 		: 'Commit the latest version of this post and push it live';
 	openLink.href = p.draft ? `/blog/${p.slug}/` : `${LIVE_URL}/blog/${p.slug}/`;
 	openLink.title = p.draft ? 'Open the draft post page in a new tab' : 'Open the live post in a new tab';
+}
+
+function closeStatusMenu(focusBadge = false) {
+	if (statusMenu.hidden) return;
+	statusMenu.hidden = true;
+	stateBadge.setAttribute('aria-expanded', 'false');
+	if (focusBadge) stateBadge.focus();
+}
+
+function openStatusMenu() {
+	if (!current || !current.draft) return;
+	const now = current.status;
+	statusMenu.replaceChildren(
+		...CHOOSABLE.map((s) => {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.setAttribute('role', 'menuitemradio');
+			b.setAttribute('aria-checked', String(s === now));
+			b.dataset.status = s;
+			const hint = document.createElement('small');
+			hint.textContent = STATUS_HINT[s];
+			b.append(STATUS_LABEL[s], hint);
+			b.addEventListener('click', () => {
+				closeStatusMenu(true);
+				setPostStatus(s);
+			});
+			return b;
+		}),
+	);
+	statusMenu.hidden = false;
+	stateBadge.setAttribute('aria-expanded', 'true');
+	statusMenu.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+}
+
+stateBadge.addEventListener('click', () => (statusMenu.hidden ? openStatusMenu() : closeStatusMenu()));
+statusMenu.addEventListener('keydown', (e) => {
+	const items = [...statusMenu.querySelectorAll<HTMLButtonElement>('button')];
+	const i = items.indexOf(document.activeElement as HTMLButtonElement);
+	if (e.key === 'Escape') {
+		e.preventDefault();
+		e.stopPropagation();
+		closeStatusMenu(true);
+	} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+	} else if (e.key === 'Tab') closeStatusMenu();
+});
+document.addEventListener('pointerdown', (e) => {
+	if (!statusMenu.hidden && !(e.target as Element).closest('.status-wrap')) closeStatusMenu();
+});
+
+/** Moves the open post between Idea, Draft and Ready: only the front matter's `status` changes. */
+async function setPostStatus(status: ChoosableStatus) {
+	const post = current;
+	if (!post || post.status === status) return;
+	await saveNow();
+	pending = pending.then(async () => {
+		try {
+			await api(`/post?slug=${post.slug}`, { method: 'PUT', body: JSON.stringify({ data: { status }, seq: nextSeq() }) });
+			post.status = status;
+			const summary = posts.find((p) => p.slug === post.slug);
+			if (summary) summary.status = status;
+			if (current === post) showState(post);
+			renderLists();
+			setStatus(`Marked ${STATUS_LABEL[status]}`);
+		} catch (err) {
+			toast((err as Error).message, true);
+		}
+	});
+	return pending;
 }
 
 async function openPost(slug: string, pushHistory = true) {

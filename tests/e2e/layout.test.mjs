@@ -133,7 +133,7 @@ ok((await js(`document.body.dataset.list`)) === 'drawer' && !(await js(`document
 await key('Escape', 'Escape', 0, 27); await sleep(300);
 ok((await js(`document.body.dataset.list`)) === 'closed', 'Esc closes the drawer');
 await js(`document.getElementById('list-toggle').click()`); await sleep(300);
-await js(`[...document.querySelectorAll('#pending-list a')].find(a => !a.href.includes(${JSON.stringify(SLUG)})).click()`); await sleep(2000);
+await js(`[...document.querySelectorAll('#lists a')].find(a => !a.href.includes(${JSON.stringify(SLUG)})).click()`); await sleep(2000);
 ok((await js(`document.body.dataset.list`)) === 'closed', 'choosing a post closes the drawer');
 await js(`document.getElementById('seg-claude').click()`); await sleep(600);
 ok((await js(`document.body.dataset.pane`)) === 'claude', 'Claude opens over the editor');
