@@ -143,8 +143,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'GET /history/version':
 			return send(res, 200, await history.read(slug(), url.searchParams.get('id') ?? ''));
 
-		case 'POST /history/restore':
-			return send(res, 200, await history.restore(slug(), url.searchParams.get('id') ?? ''));
+		case 'POST /history/restore': {
+			const s = slug();
+			// Claude's cards quote the text as it is now; swapping it mid-reply would strand them.
+			if (ai.answering(s)) throw new HttpError(409, 'Claude is still answering in this post. Wait, or press Stop, then restore.');
+			return send(res, 200, await history.restore(s, url.searchParams.get('id') ?? ''));
+		}
 
 		// A Ctrl+J suggestion waiting for Accept or Reject, kept so a reload doesn't lose it.
 		case 'GET /ai/pending': {
@@ -215,8 +219,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			return res.end(bytes);
 		}
 
-		case 'POST /publish':
-			return send(res, 200, await live().publish(slug()));
+		case 'POST /publish': {
+			const s = slug();
+			const result = await live().publish(s);
+			// The text that went live is a version of its own (ASH-80). It never fails a publish.
+			await history.published(s).catch((err) => logger.warn(`Couldn't keep the published version of ${s}: ${err?.message ?? err}`));
+			return send(res, 200, result);
+		}
 
 		// Unpublish a live post (ASH-79, decision 0022): how=takedown, unlist or delete.
 		case 'POST /unpublish': {

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { History, KEEP_RECENT, SNAPSHOT_EVERY, toPrune } from '../../src/writer/history';
+import { History, KEEP_RECENT, SNAPSHOT_EVERY, bigCut, toPrune } from '../../src/writer/history';
 import { BLOG_DIR, Posts } from '../../src/writer/posts';
 import { Trash } from '../../src/writer/trash';
 
@@ -129,6 +129,44 @@ describe('History (ASH-80, decision 0025)', () => {
 		await expect(history.read('shelf', '123')).rejects.toThrow(/no longer kept/);
 		await expect(history.restore('nope', v.id)).rejects.toThrow(/No post/);
 		expect(() => history.dir('../x')).toThrow(/Invalid/);
+	});
+
+	test('a save that cuts a lot keeps the text before it at once, even mid-stretch', async () => {
+		const long = 'A sentence long enough to be worth keeping when it goes. '.repeat(12).trim();
+		await save('shelf', long); // keeps the first version
+		await save('shelf', `${long} And a little more.`); // within the stretch: nothing
+		expect((await names('shelf')).length).toBe(1);
+		const cut = await save('shelf', 'Only this is left.');
+		expect(cut).toMatchObject({ kind: 'cut' });
+		expect(cut!.id.endsWith('.cut')).toBe(true);
+		expect((await history.read('shelf', cut!.id)).body.trim()).toBe(`${long} And a little more.`);
+		// Typing on after the cut, still within the stretch, keeps nothing more.
+		expect(await save('shelf', 'Only this is left, and growing.')).toBe(null);
+	});
+
+	test('bigCut: 300 characters, or a quarter of a body of 80 or more', () => {
+		expect(bigCut('x'.repeat(1000), 'x'.repeat(699))).toBe(true);
+		expect(bigCut('x'.repeat(1000), 'x'.repeat(800))).toBe(false);
+		expect(bigCut('x'.repeat(100), 'x'.repeat(74))).toBe(true);
+		expect(bigCut('x'.repeat(60), '')).toBe(false); // too short to matter
+		expect(bigCut('short', 'a much longer text than before')).toBe(false);
+	});
+
+	test('Publish keeps the text that went live, even when the newest version has it too', async () => {
+		const first = (await save('shelf', 'Ready to go.'))!;
+		await writeFile(path.join(dir('shelf'), `${first.id}.md`), post('Shelf', 'Ready to go.')); // the newest version is the text now
+		const pub = await history.published('shelf');
+		expect(pub).toMatchObject({ kind: 'publish', title: 'Shelf' });
+		expect(pub!.id.endsWith('.publish')).toBe(true);
+		// Publishing the same text again adds nothing.
+		expect(await history.published('shelf')).toBe(null);
+		expect((await history.list('shelf')).map((v) => v.kind)).toEqual(['publish', 'save']);
+	});
+
+	test('published versions are never pruned', () => {
+		const at = (d: number, h: number, kind?: 'publish') => ({ ms: new Date(2026, 1, d, h).valueOf(), kind });
+		const list = [at(5, 20), at(5, 10), at(5, 9, 'publish'), at(5, 8), at(4, 7, 'publish')];
+		expect(toPrune(list, 1)).toEqual([at(5, 10), at(5, 8)]);
 	});
 
 	test('history goes to the trash with its post and comes back on Restore (decision 0019)', async () => {

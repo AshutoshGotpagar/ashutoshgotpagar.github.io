@@ -6,7 +6,7 @@ import { type Row, compare } from './line-diff';
 interface Version {
 	id: string;
 	at: string;
-	kind: 'save' | 'restore';
+	kind: 'save' | 'cut' | 'restore' | 'publish';
 	title: string;
 	words: number;
 }
@@ -30,7 +30,25 @@ interface Host {
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const time = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** What a kind of version is called in the list and the column head. */
+const KIND_TAG: Record<Version['kind'], string> = {
+	save: '',
+	cut: 'Before a cut',
+	restore: 'Before a restore',
+	publish: 'Published',
+};
+const KIND_TITLE: Record<Version['kind'], string> = {
+	save: '',
+	cut: 'The text just before a save that removed a lot of it',
+	restore: 'The text that was there when you restored an older version',
+	publish: 'The text that went live. Published versions are always kept.',
+};
+
+/** Minutes that more than one listed version falls in: those show seconds, so they can be told apart. */
+let sharedMinutes = new Set<string>();
+const minuteOf = (d: Date) => d.toISOString().slice(0, 16);
+const time = (d: Date) =>
+	d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(sharedMinutes.has(minuteOf(d)) ? { second: '2-digit' } : {}) });
 
 function dayLabel(d: Date) {
 	const day = (x: Date) => x.toLocaleDateString('en-CA');
@@ -69,16 +87,26 @@ export function createHistoryView(host: Host) {
 		el.replaceChildren(
 			...rows.map((r) => {
 				const div = document.createElement('div');
-				div.className = `row ${r.kind}${r.text.trim() ? '' : ' blank'}${/^#{1,6}\s/.test(r.text) ? ' heading' : ''}`;
+				const hashes = /^#{1,6}\s+/.exec(r.text)?.[0] ?? '';
+				div.className = `row ${r.kind}${r.text.trim() ? '' : ' blank'}${hashes ? ' heading' : ''}`;
 				if (r.parts) {
-					for (const p of r.parts) {
+					// A heading shows as a heading, without its Markdown #s.
+					const parts = r.parts.map((p) => ({ ...p }));
+					let strip = hashes.length;
+					for (const p of parts) {
+						const n = Math.min(strip, p.text.length);
+						p.text = p.text.slice(n);
+						strip -= n;
+						if (!strip) break;
+					}
+					for (const p of parts.filter((x) => x.text)) {
 						if (p.changed) {
 							const mark = document.createElement('mark');
 							mark.textContent = p.text;
 							div.append(mark);
 						} else div.append(p.text);
 					}
-				} else div.textContent = r.text || ' ';
+				} else div.textContent = r.text.slice(hashes.length) || ' ';
 				return div;
 			}),
 		);
@@ -146,11 +174,11 @@ export function createHistoryView(host: Host) {
 			t.prepend(dayInline);
 			b.title = versionLabel(v);
 			b.append(t, small);
-			if (v.kind === 'restore') {
+			if (KIND_TAG[v.kind]) {
 				const tag = document.createElement('span');
-				tag.className = 'tag';
-				tag.textContent = 'Before a restore';
-				tag.title = 'The text that was there when you restored an older version';
+				tag.className = `tag ${v.kind}`;
+				tag.textContent = KIND_TAG[v.kind];
+				tag.title = KIND_TITLE[v.kind];
 				b.append(tag);
 			}
 			b.addEventListener('click', () => select(v));
@@ -179,7 +207,7 @@ export function createHistoryView(host: Host) {
 			restoreBtn.disabled = true;
 			return;
 		}
-		oldHead.textContent = v.kind === 'restore' ? `${versionLabel(v)}, before a restore` : versionLabel(v);
+		oldHead.textContent = KIND_TAG[v.kind] ? `${versionLabel(v)}, ${KIND_TAG[v.kind].toLowerCase()}` : versionLabel(v);
 		restoreBtn.disabled = true;
 		let then: Text;
 		try {
@@ -226,6 +254,8 @@ export function createHistoryView(host: Host) {
 			const body = await res.json();
 			if (!res.ok) throw new Error(body.error ?? res.statusText);
 			versions = body.versions;
+			const minutes = versions.map((v) => minuteOf(new Date(v.at)));
+			sharedMinutes = new Set(minutes.filter((m, i) => minutes.indexOf(m) !== i));
 		} catch (err) {
 			host.toast((err as Error).message, true);
 		}

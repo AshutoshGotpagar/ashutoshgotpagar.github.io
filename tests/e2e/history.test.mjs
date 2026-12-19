@@ -17,7 +17,7 @@ const postFile = join(ROOT, 'src/content/blog', `${fx.slug}.md`);
 const trashDir = join(ROOT, '.writer/trash');
 const myTrash = () => (existsSync(trashDir) ? readdirSync(trashDir).filter((d) => d.startsWith(`${fx.slug}--`)) : []);
 /** Snapshot file names, newest first. */
-const snaps = () => (existsSync(histDir) ? readdirSync(histDir).filter((n) => /^\d+(\.restore)?\.md$/.test(n)) : []).sort((a, b) => parseInt(b) - parseInt(a));
+const snaps = () => (existsSync(histDir) ? readdirSync(histDir).filter((n) => /^\d+(\.(restore|cut|publish))?\.md$/.test(n)) : []).sort((a, b) => parseInt(b) - parseInt(a));
 const bodyOf = (text) => text.split('\n---\n').slice(1).join('\n---\n').trim();
 const postBody = () => bodyOf(readFileSync(postFile, 'utf8'));
 const snapBody = (name) => bodyOf(readFileSync(join(histDir, name), 'utf8'));
@@ -66,6 +66,10 @@ const openHistory = async () => {
 	await sleep(300);
 };
 const marks = (col) => js(`[...document.querySelectorAll('#history-${col}-text mark, #history-${col}-text .row.${col === 'old' ? 'del' : 'ins'}')].map(m => m.textContent.trim())`);
+const key = async (k, code, mods = 0, vk = 0) => {
+	await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, modifiers: mods, windowsVirtualKeyCode: vk });
+	await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, modifiers: mods, windowsVirtualKeyCode: vk });
+};
 const firstPara = () => js(`document.querySelector('#editor .ProseMirror p').textContent`);
 
 try {
@@ -105,6 +109,7 @@ try {
 	ok(JSON.stringify(await marks('new')) === JSON.stringify(['EDIT-THREE']), `the text now marks only what's new since that version (${await marks('new')})`);
 	ok((await js(`document.getElementById('history-old-text').textContent`)).includes('EDIT-TWO'), '…and the version shows on the left');
 	ok((await js(`document.getElementById('history-summary').textContent`)) === '1 change in the text', `…with a summary (${await js(`document.getElementById('history-summary').textContent`)})`);
+	ok(await js(`(() => { const h = [...document.querySelectorAll('#history-old-text .row.heading')]; return h.length > 0 && h.every(r => !r.textContent.startsWith('#')); })()`), 'headings show as headings, without their #s');
 	await shot('history-compare');
 
 	await js(`document.querySelector('#history-list button[data-id="${rows[1]}"]').click()`);
@@ -141,6 +146,26 @@ try {
 	const sameShown = await waitFor(`document.querySelector('#history-list button[aria-selected="true"]')?.dataset.id === '${same}' && document.getElementById('history-summary').textContent === 'Same as now'`).catch(() => false);
 	ok(sameShown && (await js(`document.getElementById('history-restore').disabled`)), `a version with the same text as now says so, and Restore is off (${await js(`document.getElementById('history-summary').textContent`)})`);
 	await js(`document.getElementById('history-close').click()`);
+
+	// ----- a big cut keeps a version at once, even mid-stretch -----
+	const beforeCut = snaps().length;
+	const textBeforeCut = postBody();
+	await js(`document.querySelector('#editor .ProseMirror').focus()`);
+	await key('a', 'KeyA', 2, 65);
+	await key('Backspace', 'Backspace', 0, 8);
+	await waitFile(() => postBody().length < 20, 'the post to be emptied');
+	await sleep(300);
+	ok(snaps().length === beforeCut + 1 && snaps()[0].endsWith('.cut.md') && snapBody(snaps()[0]) === textBeforeCut, `select all and delete keeps the text that went, as a "cut" version (${snaps()[0]})`);
+	await key('z', 'KeyZ', 2, 90);
+	await waitFile(() => postBody().includes('EDIT-THREE'), 'undo to bring the text back');
+	await sleep(1200);
+	ok(snaps().length === beforeCut + 1, 'undoing it keeps no further version');
+	await openHistory();
+	ok((await js(`document.querySelector('#history-list button[aria-selected="true"] .tag')?.textContent`)) === 'Before a cut', 'History marks it "Before a cut"');
+	ok((await js(`document.getElementById('history-old-label').textContent`)).endsWith(', before a cut'), '…in the column head too');
+	await shot('history-before-cut');
+	await js(`document.getElementById('history-close').click()`);
+	await waitFor(`!document.getElementById('history-dialog').open`);
 
 	// ----- dark, and a narrow window -----
 	await js(`document.getElementById('history-open').click()`);

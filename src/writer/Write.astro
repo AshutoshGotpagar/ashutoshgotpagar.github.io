@@ -264,7 +264,7 @@ import { Font } from 'astro:assets';
 		<dialog id="history-dialog" class="history-dialog" aria-labelledby="history-title">
 			<div class="history-head">
 				<h2 id="history-title">History</h2>
-				<p class="dialog-hint">A version is kept every few minutes while you edit: the last 50, plus one for each earlier day. Restoring one keeps the text you have now as a version too.</p>
+				<p class="dialog-hint">A version is kept every few minutes while you edit, before a big cut, and when you publish. The last 50 stay, plus one for each earlier day and every published one. Restoring a version keeps the text you have now as a version too.</p>
 			</div>
 			<div class="history-body">
 				<ul id="history-list" class="history-list" role="listbox" aria-label="Versions, newest first"></ul>
@@ -1121,6 +1121,10 @@ import { Font } from 'astro:assets';
 				grid-column: 1 / -1;
 				font-size: 0.75em;
 				color: var(--warn);
+			}
+			.history-list .tag.publish {
+				color: var(--live-text);
+				font-weight: 600;
 			}
 			.history-col {
 				display: flex;

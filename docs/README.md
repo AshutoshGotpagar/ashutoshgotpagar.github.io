@@ -38,4 +38,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0022](decisions/0022-unpublish.md) | Unpublish asks each time: Take down leaves a committed stub, Unlist is a flag, Delete goes to the trash | Accepted |
 | [0023](decisions/0023-delete-forever-only-in-trash.md) | Permanent delete lives only in the trash | Accepted |
 | [0024](decisions/0024-quieter-messages.md) | A turn's activity and notes are one line each; errors sit in the chat; the chat redraws only what changed | Accepted |
-| [0025](decisions/0025-version-history.md) | Version history: a snapshot of the replaced text every few minutes, the last 50 plus one a day, and Restore that keeps what it replaces | Accepted |
+| [0025](decisions/0025-version-history.md) | Version history: a snapshot of the replaced text every few minutes and before big cuts, the last 50 plus one a day and every published version, and Restore that keeps what it replaces | Accepted |
