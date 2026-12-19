@@ -195,7 +195,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 		case 'POST /ai/compact':
 			return send(res, 200, await ai.compact(slug(), mode(), abortOnClose(res)));
 
-		// Every conversation, archive and the brief of a post. Only the tests use this.
+		// Every conversation, archive, the brief and the sources of a post. Only the tests use this.
 		case 'DELETE /ai/thread':
 			await ai.clear(slug());
 			return send(res, 200, { ok: true });
@@ -248,6 +248,48 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			await ai.notes.setText(which, String(text ?? ''), which === 'brief' ? slug() : undefined);
 			return send(res, 200, { text: await ai.notes.text(which, which === 'brief' ? slug() : undefined) });
 		}
+
+		// The post's sources (decision 0017): files, pasted text and saved pages Claude can read.
+		case 'GET /ai/sources':
+			return send(res, 200, { items: await ai.sources.list(slug()) });
+
+		case 'POST /ai/sources': {
+			const s = slug();
+			if (!posts.file(s)) throw new HttpError(404, `No post named ${s}`);
+			const kind = url.searchParams.get('kind');
+			const body = await readBody(req);
+			let added: { source: unknown; warning?: string };
+			if (kind === 'file') added = { source: await ai.sources.addFile(s, url.searchParams.get('name') ?? 'file', body) };
+			else {
+				const json = JSON.parse(body.toString('utf8') || '{}');
+				if (kind === 'text') added = { source: await ai.sources.addText(s, String(json.name ?? ''), String(json.text ?? '')) };
+				else if (kind === 'link') added = await ai.sources.addLink(s, String(json.url ?? ''), String(json.name ?? ''));
+				else throw new HttpError(400, 'kind must be file, text or link.');
+			}
+			return send(res, 200, { ...added, items: await ai.sources.list(s) });
+		}
+
+		case 'GET /ai/source':
+			return send(res, 200, { text: await ai.sources.readText(slug(), String(url.searchParams.get('file'))) });
+
+		case 'PUT /ai/source': {
+			const json = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+			const change = {
+				...(typeof json.name === 'string' ? { name: json.name } : {}),
+				...(typeof json.text === 'string' ? { text: json.text } : {}),
+			};
+			const source = await ai.sources.update(slug(), String(url.searchParams.get('file')), change);
+			return send(res, 200, { source, items: await ai.sources.list(slug()) });
+		}
+
+		case 'POST /ai/source/refresh': {
+			const refreshed = await ai.sources.refresh(slug(), String(url.searchParams.get('file')));
+			return send(res, 200, { ...refreshed, items: await ai.sources.list(slug()) });
+		}
+
+		case 'DELETE /ai/source':
+			await ai.sources.remove(slug(), String(url.searchParams.get('file')));
+			return send(res, 200, { items: await ai.sources.list(slug()) });
 
 		case 'POST /ai/inline': {
 			const body = JSON.parse((await readBody(req)).toString('utf8'));

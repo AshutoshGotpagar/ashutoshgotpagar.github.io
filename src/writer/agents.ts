@@ -21,6 +21,8 @@ export interface Agent {
 	read: boolean;
 	/** May search the web and open documentation pages. */
 	web: boolean;
+	/** May read the post's sources: files, pasted text and saved pages he attached (decision 0017). */
+	sources: boolean;
 	/** System context: the voice guide, and his latest published posts as samples. */
 	voice: boolean;
 	samples: boolean;
@@ -46,6 +48,7 @@ const AGENTS: Agent[] = [
 		tools: ['suggest_edit', 'comment', 'insert_text', 'set_field', 'update_brief', 'update_profile'],
 		read: true,
 		web: true,
+		sources: true,
 		voice: true,
 		samples: true,
 		post: true,
@@ -62,6 +65,7 @@ const AGENTS: Agent[] = [
 		tools: ['update_brief', 'update_profile'],
 		read: true,
 		web: false,
+		sources: true,
 		voice: false,
 		samples: false,
 		post: true,
@@ -80,6 +84,7 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 		tools: ['insert_text', 'comment', 'update_brief'],
 		read: false,
 		web: false,
+		sources: true,
 		voice: true,
 		samples: false,
 		post: true,
@@ -96,6 +101,7 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 		tools: ['insert_text', 'suggest_edit', 'update_brief'],
 		read: true,
 		web: true,
+		sources: true,
 		voice: true,
 		samples: true,
 		post: true,
@@ -112,6 +118,7 @@ After each answer, record what's worth keeping with update_brief (and update_pro
 		tools: ['suggest_edit', 'insert_text', 'comment', 'set_field'],
 		read: true,
 		web: true,
+		sources: true,
 		voice: true,
 		samples: true,
 		post: true,
@@ -140,6 +147,7 @@ Then put the changes worth making on cards, most important first and no more tha
 		tools: ['comment', 'set_field', 'suggest_edit'],
 		read: false,
 		web: false,
+		sources: false,
 		voice: true,
 		samples: false,
 		post: true,
