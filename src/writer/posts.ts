@@ -158,7 +158,8 @@ export class Posts {
 		await fs.writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
 	}
 
-	async create(title: string, description = '', plannedDate = ''): Promise<string> {
+	/** Creates a Draft, or an Idea (`status: idea`) from + Idea in /write (ASH-76). */
+	async create(title: string, description = '', plannedDate = '', status: 'draft' | 'idea' = 'draft'): Promise<string> {
 		const slug = slugify(title);
 		if (!slug) throw new HttpError(400, 'Give the post a title with at least one letter or number.');
 		if (this.file(slug)) throw new HttpError(409, `A post named "${slug}" already exists.`);
@@ -169,6 +170,7 @@ export class Posts {
 			`pubDate: '${today()}'`,
 			...(isDate(plannedDate) ? [`plannedDate: '${plannedDate}'`] : []),
 			'draft: true',
+			...(status === 'idea' ? ['status: idea'] : []),
 			'---',
 			'',
 			'',
