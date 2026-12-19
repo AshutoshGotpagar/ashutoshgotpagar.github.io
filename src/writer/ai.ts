@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
-import { CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, PROFILE_SECTIONS, TODO, changeNotes, formatNotes } from './brief';
+import { CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, PROFILE_SECTIONS, TODO, changeNotes, formatNotes, settleField } from './brief';
 import { pageProfile } from './check';
 import { HttpError, type Posts } from './posts';
 import { SourcesStore } from './sources';
@@ -36,8 +36,21 @@ export type DisplayItem =
 	/** `text` is what the panel shows (a chip's label); `message` is what was sent, when it differs. */
 	| { kind: 'user'; text: string; message?: string; selection?: string; before?: Snapshot }
 	| { kind: 'assistant'; text: string }
-	/** rejected: "Don't suggest again" put it under Rejected; later: "Save for later" put it under To do. */
-	| { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean; later?: boolean }
+	/**
+	 * rejected: "Don't suggest again" put it under Rejected; later: "Save for later" put it under To do.
+	 * value: the title or description he settled on with a set_field card; kept: he kept his own (decision 0021).
+	 */
+	| {
+			kind: 'card';
+			id: string;
+			tool: string;
+			input: Record<string, any>;
+			status: CardStatus;
+			rejected?: boolean;
+			later?: boolean;
+			kept?: boolean;
+			value?: string;
+	  }
 	| { kind: 'note'; text: string }
 	/** The conversation before this point was summarized; Claude carries on from the summary. */
 	| { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' }
@@ -198,7 +211,8 @@ const TOOL_LINES: Record<string, string> = {
 		'suggest_edit: a concrete change to a passage: a rewrite, a removal (empty replacement), or a change of structure, such as bullets into a numbered list, one paragraph into two, or a sentence moved out of a list into its own paragraph.',
 	comment: 'comment: a note on a passage when the fix is his to make, such as missing context, a claim to check or a question.',
 	insert_text: 'insert_text: new Markdown, such as an outline, a section or a paragraph, inserted after a paragraph or at the end of the post.',
-	set_field: "set_field: options for the post's title or description.",
+	set_field:
+		"set_field: options for the post's title or description. Offer them when he asks, or when the field is empty or doesn't say what the post is about; not to polish one that works. A title or description recorded under Decisions in the brief is settled: he picked it or kept his own over options. Don't offer options for it again, on a card or in the chat, unless he asks or the post's subject has changed. One he has since changed in the post himself is settled too.",
 	update_brief: "update_brief: record something in the post's brief (see below). Saved at once; no card.",
 	update_profile: 'update_profile: record a lasting fact about him or his setup in his profile (see below). Saved at once; no card.',
 };
@@ -570,11 +584,27 @@ export class Assistant {
 	 * reject: he chose "Don't suggest again", so it goes under Rejected in the brief for every tab.
 	 * later: he chose "Save for later", so it goes under To do (decision 0015).
 	 */
-	async setCard(slug: string, mode: string, id: string, status: CardStatus, how: { reject?: boolean; later?: boolean } = {}) {
+	async setCard(
+		slug: string,
+		mode: string,
+		id: string,
+		status: CardStatus,
+		how: { reject?: boolean; later?: boolean; value?: string } = {},
+	) {
 		const thread = await this.thread(slug, mode);
 		const card = thread.display.find((d) => d.kind === 'card' && d.id === id);
 		if (!card || card.kind !== 'card') throw new HttpError(404, 'No such card.');
+		// A title or description card settles the field: the option he picked, or his own he kept
+		// (decision 0021). It goes under Decisions, so no tab offers options for it again.
+		const value = typeof how.value === 'string' ? how.value.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+		const settles = card.tool === 'set_field' && card.status === 'open' && status !== 'open' && value !== '';
 		card.status = status;
+		if (settles) {
+			card.value = value;
+			if (status === 'dismissed') card.kept = true;
+			const field = card.input.field === 'description' ? 'description' : 'title';
+			await this.notes.edit('brief', slug, (notes) => settleField(notes, field, value, card.kept ? 'kept' : 'picked'));
+		}
 		const set = status === 'dismissed' && !card.rejected && !card.later;
 		const newlyRejected = set && how.reject === true;
 		const newlyLater = set && !newlyRejected && how.later === true;
@@ -1069,6 +1099,16 @@ export class Assistant {
 		for (const d of thread.display) {
 			if (d.kind !== 'card' || (thread.reported[d.id] ?? 'open') === d.status) continue;
 			const what = d.input.quote ?? d.input.after ?? d.input.field ?? '';
+			if (d.tool === 'set_field' && d.value) {
+				const field = d.input.field === 'description' ? 'description' : 'title';
+				changes.push(
+					d.kept
+						? `- kept his own ${field} "${d.value}" instead of your options; it is settled (recorded under Decisions in the brief)`
+						: `- picked "${d.value}" from your ${field} options; it is settled (recorded under Decisions in the brief)`,
+				);
+				thread.reported[d.id] = d.status;
+				continue;
+			}
 			const did =
 				d.status === 'open'
 					? 'undid (after applying)'

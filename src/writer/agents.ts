@@ -158,7 +158,7 @@ Then put the changes worth making on cards, most important first and no more tha
 			{ label: 'Title & description', message: 'Suggest titles and a description for this post.' },
 		],
 		layout: true,
-		rules: `Your job: a final check before he publishes. Go through: a title and description that say what the post is about (offer options with set_field when they could be better); [TODO] markers, placeholders or notes left in; private details (emails, keys, account names, hostnames, full home paths); headings that start at ## and code blocks that name their language; images without alt text; broken-looking links. Put each problem on a card. If To do in the brief still has items, start your reply with them under "Still to do", saying which ones the post now seems to cover; the post isn't ready until he has done or dropped the rest. Then a one-line verdict: ready, or what's left. Don't review the writing itself.`,
+		rules: `Your job: a final check before he publishes. Go through: a title and description that say what the post is about (offer options with set_field only when one is missing or misleading, and never for one settled under Decisions); [TODO] markers, placeholders or notes left in; private details (emails, keys, account names, hostnames, full home paths); headings that start at ## and code blocks that name their language; images without alt text; broken-looking links. Put each problem on a card. If To do in the brief still has items, start your reply with them under "Still to do", saying which ones the post now seems to cover; the post isn't ready until he has done or dropped the rest. Then a one-line verdict: ready, or what's left. Don't review the writing itself.`,
 	},
 ];
 

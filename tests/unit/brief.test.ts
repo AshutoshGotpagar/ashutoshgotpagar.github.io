@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { Assistant, todoItem } from '../../src/writer/ai';
-import { BRIEF_SECTIONS, CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, TODO, formatNotes, parseNotes } from '../../src/writer/brief';
+import { BRIEF_SECTIONS, CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, TODO, formatNotes, parseNotes, settleField } from '../../src/writer/brief';
 
 describe('To do in the brief (decision 0015)', () => {
 	test('is a section Claude can change, between Open questions and Sources', () => {
@@ -101,6 +101,51 @@ describe('Save for later', () => {
 			expect(await ai.changeTodo(slug, { untick: [item] })).toEqual({ items: [item], done: [] });
 			await ai.changeTodo(slug, { tick: [item], add: ['Another'] });
 			expect(await ai.changeTodo(slug, { clearDone: true })).toEqual({ items: ['Another'], done: [] });
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('A settled title or description (ASH-85, decision 0021)', () => {
+	test('goes under Decisions, in place of an earlier choice for the same field', () => {
+		const notes = parseNotes('## Decisions\n- Structure: intro, then setup\n- Title: "Old one" (he picked it; settled)\n', BRIEF_SECTIONS);
+		settleField(notes, 'title', '  A month of   Omarchy ', 'kept');
+		settleField(notes, 'description', 'Why I switched.', 'picked');
+		expect(notes.get('Decisions')).toEqual([
+			'Structure: intro, then setup',
+			'Title: "A month of Omarchy" (he kept his own over the options offered; settled)',
+			'Description: "Why I switched." (he picked it; settled)',
+		]);
+	});
+
+	test('picking an option or keeping his own records it, and Claude is told', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'brief-test-'));
+		try {
+			const ai = new Assistant(root, {} as any, { name: 'test' } as any);
+			const slug = 'title-test';
+			const card = (id: string, field: string) => ({ kind: 'card', id, tool: 'set_field', input: { field, options: ['A', 'B'] }, status: 'open' });
+			const thread = { display: [card('t1', 'title'), card('t2', 'title'), card('d1', 'description'), card('d2', 'description')] };
+			await (ai as any).save(slug, 'review', { ...(await (ai as any).thread(slug, 'review')), ...thread });
+
+			await ai.setCard(slug, 'review', 't1', 'applied', { value: 'B' });
+			await ai.setCard(slug, 'review', 't2', 'dismissed', { value: 'My own title' });
+			// A plain Dismiss, with no value, settles nothing: "not now" (decision 0014).
+			await ai.setCard(slug, 'review', 'd1', 'dismissed');
+			// Setting it again doesn't record it twice.
+			await ai.setCard(slug, 'review', 't2', 'dismissed', { value: 'Something else' });
+			const decisions = (await new NotesStore(root).brief(slug)).get('Decisions');
+			expect(decisions).toEqual(['Title: "My own title" (he kept his own over the options offered; settled)']);
+
+			const t = await (ai as any).thread(slug, 'review');
+			expect(t.display[1]).toMatchObject({ kept: true, value: 'My own title' });
+			const msg: string = await (ai as any).userTurn(slug, { id: 'review', post: true, profile: false, sources: false }, t, {
+				message: 'Review again.',
+				post: { title: 'My own title', description: '', body: 'Body.' },
+			});
+			expect(msg).toContain('picked "B" from your title options; it is settled');
+			expect(msg).toContain('kept his own title "My own title" instead of your options; it is settled');
+			expect(msg).toContain('dismissed for now');
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
