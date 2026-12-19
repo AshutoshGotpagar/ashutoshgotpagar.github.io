@@ -222,6 +222,18 @@ import { Font } from 'astro:assets';
 				<div id="claude-drop" class="drop-hint" hidden><span>Drop to add as sources for this post</span></div>
 
 				<div class="composer">
+					<div id="claude-review" class="review-bar" role="toolbar" aria-label="Review suggestions" tabindex="-1" hidden>
+						<div class="review-row">
+							<button id="claude-review-prev" type="button" class="icon" title="Previous (K)" aria-label="Previous suggestion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg></button>
+							<span id="claude-review-pos" class="review-pos" aria-live="polite"></span>
+							<button id="claude-review-next" type="button" class="icon" title="Next (J)" aria-label="Next suggestion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
+							<span class="review-gap"></span>
+							<button id="claude-review-apply" type="button" class="primary small">Apply</button>
+							<button id="claude-review-dismiss" type="button" class="small" title="D">Dismiss</button>
+							<button id="claude-review-close" type="button" class="icon" title="Stop reviewing (Esc)" aria-label="Stop reviewing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+						</div>
+						<p class="review-keys"><kbd>J</kbd> <kbd>K</kbd> next and previous · <kbd>A</kbd> apply · <kbd>D</kbd> dismiss · <kbd>Esc</kbd> stop</p>
+					</div>
 					<div id="claude-check" class="quick-check" hidden></div>
 					<div id="claude-starters" class="actions" hidden></div>
 					<div id="claude-selection" class="sel-chip" hidden>
@@ -1927,35 +1939,215 @@ import { Font } from 'astro:assets';
 					opacity: 0.2;
 				}
 			}
+			/* Cards (ASH-64): the change, then one line with the reason and the actions. */
 			.card {
 				border: 1px solid var(--line);
 				border-left: 3px solid var(--claude);
 				background: var(--surface);
 				border-radius: 9px;
-				padding: 0.65em 0.85em;
+				padding: 0.5em 0.7em 0.4em;
 				display: flex;
 				flex-direction: column;
-				gap: 0.45em;
-				line-height: 1.5;
+				gap: 0.35em;
+				line-height: 1.45;
+				scroll-margin: 0.6em;
 			}
 			.card.comment {
 				border-left-color: var(--warn);
 			}
-			.card.applied,
-			.card.dismissed {
-				opacity: 0.55;
+			/* Cards of one reply sit closer together than the messages around them. */
+			.card + .card {
+				margin-top: -0.35em;
+			}
+			.card-body {
+				display: flex;
+				flex-direction: column;
+				gap: 0.35em;
+			}
+			.card-foot {
+				display: flex;
+				align-items: center;
+				gap: 0.5em;
+			}
+			.card-foot .why {
+				flex: 1;
+				min-width: 0;
+			}
+			.card-kind {
+				font-weight: 700;
+				color: var(--text);
+				margin-right: 0.45em;
+			}
+			.card-actions {
+				display: flex;
+				align-items: center;
+				gap: 0.15em;
+				flex-shrink: 0;
+			}
+			.card-actions button.small {
+				padding: 0.22em 0.75em;
+				margin-right: 0.2em;
+			}
+			.card-actions button.icon {
+				padding: 0.3em;
+			}
+			.card-actions button.icon svg {
+				width: 16px;
+				height: 16px;
+			}
+			.vh {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				overflow: hidden;
+				clip-path: inset(50%);
+				white-space: nowrap;
 			}
 			/* The quoted passage has changed since Claude suggested this. */
 			.card.outdated {
 				opacity: 0.7;
 				border-left-style: dashed;
 			}
-			.card.outdated .card-head::after {
+			.card.outdated .card-foot .why::before {
 				content: 'Outdated';
-				text-transform: none;
-				letter-spacing: 0;
 				font-weight: 600;
 				color: var(--warn);
+				margin-right: 0.45em;
+			}
+			/* Applied and dismissed: one line, which opens the card. */
+			.card.collapsed {
+				padding: 0.15em 0.6em;
+				border-left-color: var(--line-strong);
+				background: none;
+			}
+			.card.collapsed:not(.expanded) .card-body {
+				display: none;
+			}
+			.card.collapsed.expanded .card-body {
+				padding: 0.2em 0 0.4em;
+				opacity: 0.8;
+			}
+			.card-line {
+				display: flex;
+				align-items: center;
+				gap: 0.4em 0.6em;
+				min-width: 0;
+				font-size: 0.86em;
+			}
+			.card-toggle {
+				flex: 1;
+				min-width: 0;
+				display: flex;
+				align-items: baseline;
+				gap: 0.55em;
+				border: 0;
+				background: none;
+				padding: 0.25em 0;
+				font: inherit;
+				text-align: left;
+				color: var(--muted);
+				white-space: nowrap;
+				cursor: pointer;
+			}
+			.card-toggle:hover {
+				background: none;
+				color: var(--text);
+			}
+			.card-toggle::before {
+				content: '▸';
+				font-size: 0.8em;
+			}
+			.card.expanded .card-toggle::before {
+				content: '▾';
+			}
+			.card.applied .card-status {
+				color: var(--ins-text);
+			}
+			.card-sum {
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.card-line .card-actions {
+				gap: 0.8em;
+			}
+			/* Review mode's current card, and a card found from its passage in the post. */
+			.card.current {
+				box-shadow: 0 0 0 2px var(--claude);
+			}
+			.card.located {
+				animation: card-located 1.6s ease-out;
+			}
+			@keyframes card-located {
+				from {
+					background-color: var(--claude-soft);
+					box-shadow: 0 0 0 3px var(--claude);
+				}
+			}
+			@media (prefers-reduced-motion: reduce) {
+				.card.located {
+					animation: none;
+					background-color: var(--claude-soft);
+				}
+			}
+			/* Before a reply's cards: how many, Apply all, Review one by one. */
+			.card-group {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 0.35em 0.5em;
+				font-size: 0.88em;
+				margin-bottom: -0.35em;
+			}
+			.card-count {
+				font-weight: 600;
+				color: var(--muted);
+				margin-right: auto;
+			}
+			/* Review mode's bar, above the message box. */
+			.review-bar {
+				margin: -0.1em 0 0.55em;
+				padding: 0.35em 0.5em 0.3em;
+				border-radius: 9px;
+				background: var(--claude-soft);
+				outline: none;
+			}
+			.review-bar[hidden] {
+				display: none;
+			}
+			.review-bar:focus-visible {
+				box-shadow: 0 0 0 2px var(--ring);
+			}
+			.review-row {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 0.25em;
+			}
+			.review-pos {
+				font-weight: 600;
+				font-size: 0.9em;
+				color: var(--text-strong);
+				font-variant-numeric: tabular-nums;
+			}
+			.review-gap {
+				flex: 1;
+			}
+			.review-bar button.icon {
+				padding: 0.25em;
+			}
+			.review-bar button.icon svg {
+				width: 16px;
+				height: 16px;
+			}
+			.review-keys {
+				margin: 0.2em 0 0;
+				font-size: 0.75em;
+				color: var(--muted);
+			}
+			#claude.reviewing #claude-starters,
+			#claude.reviewing .composer-hint {
+				display: none;
 			}
 			/* Passages in the post: pending suggestions, and the one whose card is under the pointer. */
 			::highlight(claude-pending) {
@@ -2065,23 +2257,12 @@ import { Font } from 'astro:assets';
 			.quick-check li span {
 				flex: 1;
 			}
-			.card-head {
-				font-size: 0.76em;
-				font-weight: 700;
-				text-transform: uppercase;
-				letter-spacing: 0.05em;
-				color: var(--muted);
-				display: flex;
-				justify-content: space-between;
-			}
 			.card-status {
-				text-transform: none;
-				letter-spacing: 0;
 				font-weight: 600;
+				flex-shrink: 0;
 			}
 			/* On a dismissed card: rule the idea out for good. Quiet, since most dismissals are "not now". */
 			.card-never {
-				margin-left: 0.6em;
 				padding: 0;
 				border: 0;
 				background: none;
@@ -2092,9 +2273,6 @@ import { Font } from 'astro:assets';
 				text-decoration: underline;
 				text-underline-offset: 2px;
 				cursor: pointer;
-			}
-			.card-never + .card-never {
-				margin-left: 0.8em;
 			}
 			.card-never:hover {
 				color: var(--text);
@@ -2138,23 +2316,24 @@ import { Font } from 'astro:assets';
 				flex-direction: column;
 				gap: 0.45em;
 			}
-			.apply-all {
-				display: flex;
-				align-items: center;
-				flex-wrap: wrap;
-				gap: 0.4em 0.7em;
-				font-size: 0.88em;
-				color: var(--muted);
-			}
 			.card .quote {
 				border-left: 2px solid var(--line-strong);
 				padding-left: 0.6em;
 				color: var(--muted);
 				font-style: italic;
+				display: -webkit-box;
+				-webkit-box-orient: vertical;
+				-webkit-line-clamp: 2;
+				line-clamp: 2;
+				overflow: hidden;
+			}
+			.card.expanded .quote {
+				display: block;
 			}
 			.card .why {
 				color: var(--muted);
-				font-size: 0.92em;
+				font-size: 0.84em;
+				line-height: 1.4;
 			}
 			.card .after > *,
 			.card .note > *,
@@ -2162,7 +2341,7 @@ import { Font } from 'astro:assets';
 				margin: 0.2em 0;
 			}
 			.card .insert {
-				max-height: 260px;
+				max-height: 9em;
 				overflow-y: auto;
 				background: var(--surface-2);
 				border-radius: 6px;
@@ -2170,11 +2349,6 @@ import { Font } from 'astro:assets';
 			}
 			.card a {
 				color: var(--accent);
-			}
-			.card-actions {
-				display: flex;
-				flex-wrap: wrap;
-				gap: 0.4em;
 			}
 			.options {
 				display: flex;
