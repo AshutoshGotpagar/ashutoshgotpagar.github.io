@@ -1,10 +1,14 @@
 // A fake Anthropic API for testing the writer's Claude features without credentials.
 // Speaks the real /v1/messages SSE stream format and logs every request it gets.
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { dirname } from 'node:path';
+import { FAKE_LOG_DEFAULT } from './fake-log.mjs';
 
 const PORT = Number(process.argv[2] ?? 4499);
-const LOG = process.argv[3] ?? '/tmp/fake-anthropic.jsonl';
+// The tests read FAKE_LOG_DEFAULT unless FAKE_LOG says otherwise, and check that it's this file.
+const LOG = process.argv[3] ?? FAKE_LOG_DEFAULT;
+mkdirSync(dirname(LOG), { recursive: true });
 writeFileSync(LOG, '');
 let n = 0;
 

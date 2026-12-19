@@ -5,16 +5,15 @@
 // Makes no real Claude calls: the dev server must be started against fake-anthropic.mjs (see README).
 // Creates the post e2e-messages-fixture and its chat, and deletes both when it ends.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { OUT as OUT_ROOT, launch, navigate, sleep } from './browser.mjs';
+import { checkFakeLog, fakeRequests } from './fake-log.mjs';
 
 const BASE = process.env.E2E_BASE || 'http://localhost:4321';
 const ROOT = new URL('../..', import.meta.url).pathname;
 const OUT = join(OUT_ROOT, 'messages');
 mkdirSync(OUT, { recursive: true });
 const SLUG = 'e2e-messages-fixture';
-const FAKE_LOG = process.env.FAKE_LOG || join(homedir(), '.cache/headless-tests/fake.jsonl');
 const POST = join(ROOT, 'src/content/blog', `${SLUG}.md`);
 const CHAT_DIR = join(ROOT, '.writer/ai', SLUG);
 const status = await fetch(`${BASE}/__writer/ai/status`).then((r) => r.json());
@@ -22,6 +21,7 @@ if (status.backend !== 'api') {
 	console.error('Start the dev server with the fake API first (README: "Assistant test"). Refusing to spend real Claude usage.');
 	process.exit(2);
 }
+await checkFakeLog();
 
 // ----- a made-up post with a 100-message chat -----
 
@@ -84,7 +84,7 @@ const ok = (cond, label) => {
 const say = (t) => js(`(() => { const i = document.getElementById('claude-input'); i.value = ${JSON.stringify(t)}; document.getElementById('claude-form').requestSubmit(); })()`);
 const busy = () => js(`document.getElementById('claude').classList.contains('busy')`);
 const busyDone = (ms = 15000) => waitFor(`!document.getElementById('claude').classList.contains('busy')`, 'reply finished', ms);
-const sent = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools);
+const sent = () => fakeRequests().filter((r) => r.body?.tools);
 const textOf = (m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join(''));
 
 try {

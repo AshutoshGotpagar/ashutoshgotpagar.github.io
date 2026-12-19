@@ -15,7 +15,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 | `archive.test.mjs` | 29 checks of archive and the trash (ASH-78): Archive, Restore from the bar and the menu, Delete… (Cancel and confirm), everything that belongs to the post moving to `.writer/trash/` and back with Restore (including a kept Ctrl+J suggestion, shown again), and published posts refused; plus `archive-*` screenshots | none |
 | `history.test.mjs` | 40 checks of version history (ASH-80): editing keeps the replaced text in `.writer/history/<slug>/` at most once every few minutes, select-all-and-delete keeps a "Before a cut" version at once, the History view lists versions and marks what changed next to the text now (headings without their #s), Restore brings one back after keeping the current text (and undoing it works), the cap of 50 plus one per day holds on 70 seeded versions, and the history moves to the trash and back with its post; plus `history-*` screenshots, light and dark, laptop and half width | none |
 | `messages.test.mjs` | 27 checks of quieter messages (ASH-65) on a made-up 100-message chat: a turn's reads and brief notes collapse to one line each (older, unflagged chats too), Copy on code, times on hover, finishing a reply keeps the chat's elements, the status line ("Writing…", and "Reading README.md…" from a stubbed stream), an API error in the chat with a working Retry, and a request that fails before it's saved. Against `fake-anthropic.mjs`; screenshots `m01`–`m03` | none |
-| `assistant.test.mjs` | 146 checks of the Claude panel and inline rewrite, including tabs, the brief, To do, and compact cards with review mode at laptop size (ASH-64), against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
+| `assistant.test.mjs` | 147 checks of the Claude panel and inline rewrite, including tabs, the brief, To do, and compact cards with review mode at laptop size (ASH-64), against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
 Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.
 
@@ -45,6 +45,8 @@ systemctl --user stop my-site-dev-test.scope my-site-fake-api.scope
 ```
 
 Astro allows one dev server per project folder, so run this from a second checkout (a git worktree), or stop your own server first.
+
+`assistant.test.mjs` and `messages.test.mjs` check what was sent to Claude by reading the fake API's log, `~/.cache/headless-tests/fake.jsonl` by default (the fake API's default too). If you start the fake API with another log or port, set `FAKE_LOG` and `FAKE_API` (default `http://127.0.0.1:4499`) to match. Before the first check, `fake-log.mjs` sends the fake API a probe and stops the test if it doesn't land in that log: reading an old run's log made five checks fail on a correct app (ASH-83).
 
 ## Memory rules
 

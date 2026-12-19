@@ -2,9 +2,9 @@
 // Makes no real Claude calls: the dev server must be started against fake-anthropic.mjs (see README).
 // Creates the post ai-test-post and its chat, and deletes both when it ends.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { OUT as OUT_ROOT, launch, navigate, sleep } from './browser.mjs';
+import { checkFakeLog, fakeRequests } from './fake-log.mjs';
 
 // Run against the dev server you already have (one server per project: don't start a second).
 const BASE = process.env.E2E_BASE || 'http://localhost:4321';
@@ -12,13 +12,13 @@ const ROOT = new URL('../..', import.meta.url).pathname;
 const OUT = join(OUT_ROOT, 'assistant');
 mkdirSync(OUT, { recursive: true });
 const SLUG = 'ai-test-post';
-const FAKE_LOG = process.env.FAKE_LOG || join(homedir(), '.cache/headless-tests/fake.jsonl');
 const POST = join(ROOT, 'src/content/blog', `${SLUG}.md`);
 const status = await fetch(`${BASE}/__writer/ai/status`).then((r) => r.json());
 if (status.backend !== 'api') {
 	console.error('Start the dev server with the fake API first (README: "Assistant test"). Refusing to spend real Claude usage.');
 	process.exit(2);
 }
+await checkFakeLog();
 const api = (path, method, body) => fetch(`${BASE}/__writer${path}`, { method, body: body && JSON.stringify(body) });
 if (!existsSync(POST)) await api('/new', 'POST', { title: 'AI test post', description: 'Testing Claude', plannedDate: '' });
 await api(`/ai/thread?slug=${SLUG}`, 'DELETE');
@@ -208,7 +208,7 @@ ok(ctxOf(await header()) < ctxBefore, `the context shrinks (${ctxBefore} → ${c
 await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'What next?'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
 await waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes('I have the summary'))`, 'reply after compaction');
 await busyDone();
-const sent = readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body.messages;
+const sent = fakeRequests().filter((r) => r.body?.tools).at(-1).body.messages;
 ok(sent.length === 1 && sent[0].content.includes('<conversation_summary>') && sent[0].content.includes('<body>'), 'the next message starts a fresh history with the summary and the full post');
 
 // 11. Compact automatically when a turn's context passes the threshold (50k by default)
@@ -223,7 +223,7 @@ await shot('c7-compacted');
 
 // Helpers for the reply-handling checks below
 const say = (t) => js(`(() => { const i = document.getElementById('claude-input'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
-const lastSent = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body.messages;
+const lastSent = () => fakeRequests().filter((r) => r.body?.tools).at(-1).body.messages;
 const textOf = (m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join(''));
 const replyDone = (marker) => waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes(${JSON.stringify(marker)}))`, `reply with ${marker}`, 20000);
 const openOther = () => js(`[...document.querySelectorAll('#lists a')].find(a => !a.href.includes('ai-test-post')).click()`);
@@ -347,7 +347,7 @@ const BRIEF = join(ROOT, '.writer/briefs', `${SLUG}.md`);
 // Without this test's line, even if a crashed run left it behind; put back as it was at the end.
 const profileBefore = existsSync(PROFILE) ? readFileSync(PROFILE, 'utf8').replace(/^- E2E: .*\n/gm, '') : null;
 if (profileBefore !== null) writeFileSync(PROFILE, profileBefore);
-const sentTo = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body;
+const sentTo = () => fakeRequests().filter((r) => r.body?.tools).at(-1).body;
 await tab('Interview');
 await sleep(500);
 ok(await js(`document.querySelector('#claude-tabs [aria-selected=true]').textContent === 'Interview' && !document.getElementById('claude-intro').hidden`), 'the Interview tab opens empty, with its intro');
@@ -413,7 +413,7 @@ await waitFor(`[...document.querySelectorAll('#claude-log .brief-note')].some(n 
 await busyDone();
 await waitFor(`document.getElementById('claude-todo-count').textContent === '2'`, 'To do count 2');
 ok(todoSection().includes('E2E: record a GIF of the switcher'), 'what he puts off in a chat, Claude adds to To do, and the count follows');
-const lastBody = readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body;
+const lastBody = fakeRequests().filter((r) => r.body?.tools).at(-1).body;
 ok(JSON.stringify(lastBody.system).includes('To do is his list of work for this post'), 'Claude is told what To do is for');
 await click('#claude-todo');
 await waitFor(`!document.getElementById('claude-todo-panel').hidden && document.querySelectorAll('#claude-todo-list li:not(.empty)').length === 2`, 'To do list');
@@ -567,7 +567,7 @@ await clickText('#claude-starters button', 'Review draft');
 await waitFor(`document.getElementById('claude').classList.contains('busy')`, 'review sent');
 await busyDone();
 const reviewSent = JSON.stringify(
-	readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => JSON.stringify(r.body?.messages?.at(-1) ?? '').includes('Review this draft.')).at(-1)?.body.messages.at(-1),
+	fakeRequests().filter((r) => JSON.stringify(r.body?.messages?.at(-1) ?? '').includes('Review this draft.')).at(-1)?.body.messages.at(-1),
 );
 ok(reviewSent.includes('<quick_check>') && reviewSent.includes('escaped number'), 'its findings go to Claude so it does not repeat them');
 await tab('Chat');
