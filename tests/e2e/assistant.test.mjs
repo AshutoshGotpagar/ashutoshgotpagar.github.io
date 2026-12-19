@@ -315,9 +315,9 @@ await js(`(() => { const i = document.getElementById('claude-input'); i.value = 
 await waitFor(`document.querySelectorAll('#claude-log .card.suggest_edit.open').length === 3`, 'three structural cards');
 await busyDone();
 await sleep(300);
-ok(await js(`[...document.querySelectorAll('#claude-log .card-head')].some(h => h.textContent.startsWith('Suggested removal'))`), 'a removal card says so');
+ok(await js(`[...document.querySelectorAll('#claude-log .card.open .card-kind')].some(k => k.textContent === 'Remove') && [...document.querySelectorAll('#claude-log .card.open [data-act=apply]')].some(b => b.textContent === 'Remove')`), 'a removal card says so');
 ok(await js(`(() => { const d = [...document.querySelectorAll('#claude-log .card.open .diff')].at(-1); return !!d && d.querySelector('del')?.textContent.includes('rambles') && d.querySelector('ins')?.textContent.includes('short'); })()`), 'an edit shows removed words struck through and new words highlighted');
-const allBtn = `[...document.querySelectorAll('#claude-log .apply-all button')].find(b => b.textContent === 'Apply all 3 edits')`;
+const allBtn = `[...document.querySelectorAll('#claude-log .card-group button')].find(b => b.textContent === 'Apply all 3 edits')`;
 ok(await js(`!!${allBtn}`), '"Apply all 3 edits" is offered after the reply');
 await shot('c9-structure-cards');
 await js(`${allBtn}.click()`);
@@ -328,7 +328,7 @@ ok(/\n\s*So the switcher went into YouTube's own header\./.test(saved) && !saved
 ok(!saved.includes('\\.') && !saved.includes('Remove me please'), 'no escaped numbers, and the removed bullet is gone');
 ok(!/^\s*[-*]\s*$/m.test(saved), 'no empty bullet left behind');
 ok(saved.includes('A short intro.') && saved.includes('- The split: Hyprland'), 'the inline edit applied, and the rest of the list is untouched');
-ok(await js(`document.querySelectorAll('#claude-log .card.suggest_edit.applied').length >= 3 && !document.querySelector('#claude-log .apply-all')`), 'all three cards show as applied, and the bar is gone');
+ok(await js(`document.querySelectorAll('#claude-log .card.suggest_edit.applied').length >= 3 && !document.querySelector('#claude-log .card-group [data-act=apply-all]')`), 'all three cards show as applied, and Apply all is gone');
 await shot('c10-structure-applied');
 // Undo the last one (post unchanged since: exact), then the first (post changed since: found and swapped back).
 const undoOn = (quoteStart) => js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.suggest_edit.applied')].find(c => c.querySelector('.diff, .before')?.textContent.includes(${JSON.stringify(quoteStart)})); [...c.querySelectorAll('button')].find(b => b.textContent === 'Undo').click(); })()`);
@@ -609,6 +609,104 @@ await waitFor(`document.querySelector('#claude-tabs [aria-selected=true]')?.data
 ok(await js(`document.activeElement?.dataset.mode === 'chat' && document.activeElement.tabIndex === 0`), 'arrow keys and Home move between tabs, and focus follows');
 await sleep(500);
 ok(await js(`!document.querySelector('#claude-tabs [data-mode=chat]').classList.contains('unseen')`), 'opening the tab clears its dot');
+
+// 22. Compact cards, grouped per reply, review mode, and from the post to the card (ASH-64). At laptop size.
+await page.send('Emulation.setDeviceMetricsOverride', { width: 1512, height: 750, deviceScaleFactor: 1, mobile: false });
+const FIVE = ['The first sentence is far too long and it keeps on going.', 'Second, a sentence with a typo in it teh end.', 'A claim with no number behind it.', 'Very very repetitive words here.', 'The last paragraph ends here.'];
+await api(`/post?slug=${SLUG}`, 'PUT', { data: { title: 'AI test post', description: 'Testing Claude' }, body: FIVE.join('\n\n') + '\n' });
+await navigate(page, `${BASE}/write?post=ai-test-post`);
+await sleep(2500);
+if ((await js(`document.body.dataset.pane`)) !== 'claude') { await click('#seg-claude'); await sleep(800); }
+await tab('Chat');
+await js(`document.getElementById('claude-new').click()`);
+await waitFor(`!document.querySelector('#claude-log .msg')`, 'a new chat');
+await js(`(() => { const i = document.getElementById('claude-input'); i.value = 'FIVE CARDS please'; document.getElementById('claude-form').requestSubmit(); })()`);
+await waitFor(`document.querySelectorAll('#claude-log .card.open').length === 5`, 'five cards');
+await busyDone();
+await sleep(400);
+const cardOf = (i) => `[...document.querySelectorAll('#claude-log .card')].find(c => c.textContent.includes(${JSON.stringify(FIVE[i].slice(0, 20))}))`;
+ok((await js(`document.querySelector('#claude-log .card-group .card-count')?.textContent`)) === '5 suggestions' && (await js(`[...document.querySelectorAll('#claude-log .card-group button')].map(b => b.textContent).join()`)) === 'Apply all 3 edits,Review one by one', 'a reply\'s cards get one header: "5 suggestions · Apply all 3 edits · Review one by one"');
+ok(await js(`(() => { const g = document.querySelector('#claude-log .card-group'), c = [...document.querySelectorAll('#claude-log .card')]; return g.nextElementSibling === c[0]; })()`), 'the header sits before the first card');
+const fit = await js(`(() => { const log = document.getElementById('claude-log'); const g = log.querySelector('.card-group').getBoundingClientRect(); const last = [...log.querySelectorAll('.card')].at(-1).getBoundingClientRect(); return { span: Math.round(last.bottom - g.top), room: log.clientHeight, tallest: Math.max(...[...log.querySelectorAll('.card')].map(c => Math.round(c.getBoundingClientRect().height))) }; })()`);
+ok(fit.span <= fit.room, `the five cards and their header fit in the chat at laptop size (${fit.span} px of ${fit.room}; tallest card ${fit.tallest} px)`);
+ok(await js(`(() => { const c = ${cardOf(0)}; const b = [...c.querySelectorAll('.card-foot button')]; return b.map(x => x.dataset.act).join() === 'apply,show,dismiss' && b[0].classList.contains('primary') && b[1].classList.contains('icon') && b[2].classList.contains('icon') && !!c.querySelector('.card-foot .why')?.textContent.includes('Get to the point'); })()`), 'an edit card: the diff, then one line with the reason, Apply, and Show and Dismiss as icons');
+await js(`document.getElementById('claude-log').scrollTop = 1e6`);
+await shot('c20-compact-cards');
+
+// Review mode, by keys and by mouse.
+await js(`[...document.querySelectorAll('#claude-log .card-group button')].find(b => b.dataset.act === 'review').click()`);
+await sleep(400);
+const pos = () => js(`document.getElementById('claude-review-pos').textContent`);
+const focusText = () => js(`[...CSS.highlights.get('claude-focus') ?? []].map(r => r.toString()).join()`);
+ok(!(await js(`document.getElementById('claude-review').hidden`)) && (await pos()) === 'Suggestion 1 of 5' && (await js(`${cardOf(0)}.classList.contains('current')`)), 'Review one by one opens the bar on the first card: "Suggestion 1 of 5"');
+ok((await focusText()) === FIVE[0], 'and shows its passage in the post');
+ok(await js(`document.activeElement?.id === 'claude-review' && document.getElementById('claude-starters').offsetParent === null`), 'the bar has the focus, and replaces the starters and the shortcut line');
+await shot('c21-review-mode');
+await key('j', 'KeyJ', 0, 74);
+await sleep(300);
+ok((await pos()) === 'Suggestion 2 of 5' && (await focusText()) === FIVE[1] && (await js(`${cardOf(1)}.classList.contains('current') && !${cardOf(0)}.classList.contains('current')`)), 'J moves to the next card and its passage');
+await key('k', 'KeyK', 0, 75);
+await sleep(200);
+ok((await pos()) === 'Suggestion 1 of 5', 'K moves back');
+await click('#claude-review-next');
+await sleep(200);
+await click('#claude-review-prev');
+await sleep(200);
+ok((await pos()) === 'Suggestion 1 of 5', '› and ‹ do the same with the mouse');
+await js(`document.getElementById('claude-review').focus()`);
+await key('a', 'KeyA', 0, 65);
+await sleep(400);
+ok((await editorText()).includes('The first sentence is short.') && (await js(`${cardOf(0)}?.classList.contains('applied')`)), 'A applies the current edit');
+ok((await pos()) === 'Suggestion 2 of 5' && (await js(`document.activeElement?.id === 'claude-review'`)), 'and moves on to the next one, keeping the focus in the bar');
+ok(await js(`(() => { const c = [...document.querySelectorAll('#claude-log .card.applied')].at(-1); return c.classList.contains('collapsed') && c.getBoundingClientRect().height < 40 && c.querySelector('.card-status').textContent === 'Applied' && !!c.querySelector('[data-act=undo]'); })()`), 'an applied card collapses to one line, with Undo');
+await key('d', 'KeyD', 0, 68);
+await sleep(400);
+ok((await js(`${cardOf(1)}.classList.contains('dismissed')`)) && (await pos()) === 'Suggestion 3 of 5', 'D dismisses it and moves on');
+ok(await js(`(() => { const c = ${cardOf(1)}; return c.getBoundingClientRect().height < 40 && [...c.querySelectorAll('.card-line .card-never')].map(b => b.textContent).join() === "Save for later,Don't suggest again"; })()`), 'a dismissed card is one line: its status, then Save for later and Don\'t suggest again');
+ok((await js(`document.getElementById('claude-review-apply').textContent`)) === 'Done', 'on a note, the bar offers Done');
+await click('#claude-review-apply');
+await sleep(400);
+ok((await js(`${cardOf(2)}.classList.contains('applied')`)) && (await pos()) === 'Suggestion 4 of 5', 'the bar\'s button handles the card with the mouse');
+ok((await js(`document.querySelector('#claude-log .card-group .card-count').textContent`)) === '5 suggestions · 2 open', 'the header counts what is left');
+await key('Escape', 'Escape', 0, 27);
+await sleep(200);
+ok(await js(`document.getElementById('claude-review').hidden && !document.querySelector('#claude-log .card.current') && !document.getElementById('claude').classList.contains('reviewing') && document.body.dataset.pane === 'claude'`), 'Esc leaves review mode, and the panel stays open');
+// A collapsed card opens.
+await js(`${cardOf(1)}.querySelector('.card-toggle').click()`);
+await sleep(100);
+ok(await js(`(() => { const c = ${cardOf(1)}; return c.classList.contains('expanded') && c.querySelector('.card-toggle').getAttribute('aria-expanded') === 'true' && c.querySelector('.card-body').offsetHeight > 0 && !!c.querySelector('.diff'); })()`), 'clicking a collapsed card opens it');
+
+// From the post to the card: click a marked passage.
+const clickPassage = async (text) => {
+	const r = await js(`(() => { const r = [...CSS.highlights.get('claude-pending') ?? []].find(r => r.toString() === ${JSON.stringify(text)}); if (!r) return null; const b = r.getClientRects()[0]; return { x: b.x + Math.min(30, b.width / 2), y: b.y + b.height / 2 }; })()`);
+	if (!r) return false;
+	for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+	return true;
+};
+await js(`document.getElementById('claude-log').scrollTop = 0`);
+await sleep(200);
+ok(await clickPassage(FIVE[3]), 'the open edit\'s passage is marked in the post');
+await sleep(500);
+ok(await js(`(() => { const c = ${cardOf(3)}, log = document.getElementById('claude-log').getBoundingClientRect(), r = c.getBoundingClientRect(); return c.classList.contains('located') && r.top >= log.top - 1 && r.bottom <= log.bottom + 1; })()`), 'clicking it scrolls the chat to its card and highlights it');
+await shot('c22-passage-to-card');
+// In review mode, clicking a passage makes its card the current one.
+await js(`[...document.querySelectorAll('#claude-log .card-group button')].find(b => b.dataset.act === 'review').click()`);
+await sleep(300);
+ok((await pos()) === 'Suggestion 1 of 2', 'review mode steps through only the open cards');
+await key('j', 'KeyJ', 0, 74);
+await sleep(300);
+await clickPassage(FIVE[3]);
+await sleep(400);
+ok((await pos()) === 'Suggestion 1 of 2' && (await js(`${cardOf(3)}.classList.contains('current')`)), 'in review mode, clicking a passage makes its card the current one');
+// Finishing the last one ends review mode.
+await js(`document.getElementById('claude-review').focus()`);
+await key('a', 'KeyA', 0, 65);
+await sleep(400);
+await key('a', 'KeyA', 0, 65);
+await sleep(500);
+ok((await editorText()).includes('Repetitive words here.') && (await editorText()).includes('A closing line that lands.'), 'A applies an edit and inserts text');
+ok(await js(`document.getElementById('claude-review').hidden && !document.querySelector('#claude-log .card-group') && document.querySelectorAll('#claude-log .card.open').length === 0`), 'after the last card, review mode ends and the header goes');
+await page.send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
 
 // Put his profile back as it was.
 if (profileBefore === null) rmSync(PROFILE, { force: true });
