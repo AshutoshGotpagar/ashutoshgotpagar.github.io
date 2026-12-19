@@ -259,7 +259,7 @@ export function createAssistant(host: Host) {
 			b.className = 'small quiet';
 			b.textContent = 'Done';
 			b.title = 'Tick it off';
-			b.addEventListener('click', () => changeTodo([], [t]));
+			b.addEventListener('click', () => changeTodo({ tick: [t] }));
 			li.append(what, b);
 			list.append(li);
 		}
@@ -1665,13 +1665,14 @@ export function createAssistant(host: Host) {
 	const todoCount = $('claude-todo-count');
 	const todoInput = $<HTMLInputElement>('claude-todo-input');
 	let todo: string[] = [];
-	/** Items ticked while the list is open: shown struck through, so a slip can be unticked. */
-	const ticked = new Set<string>();
+	/** Items he ticked off: kept in the brief's Done section, shown struck through, untickable. */
+	let doneItems: string[] = [];
 
 	async function refreshTodo() {
 		const slug = host.slug();
 		if (!slug) {
 			todo = [];
+			doneItems = [];
 			return showTodoCount();
 		}
 		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`)
@@ -1679,6 +1680,7 @@ export function createAssistant(host: Host) {
 			.catch(() => null);
 		if (!body || host.slug() !== slug) return;
 		todo = body.items ?? [];
+		doneItems = body.done ?? [];
 		showTodoCount();
 	}
 
@@ -1693,13 +1695,17 @@ export function createAssistant(host: Host) {
 		if (mode === 'publish') runCheck();
 	}
 
-	async function changeTodo(add: string[], remove: string[]) {
+	type TodoChange = { add?: string[]; tick?: string[]; untick?: string[]; clearDone?: boolean };
+
+	async function changeTodo(change: TodoChange) {
 		const slug = host.slug();
 		if (!slug) return;
+		const { add = [], tick = [], untick = [] } = change;
 		// Show it at once; the server's list replaces this when it answers.
-		todo = [...todo.filter((t) => !remove.includes(t)), ...add.filter((t) => !todo.includes(t))];
+		todo = [...todo.filter((t) => !tick.includes(t)), ...[...add, ...untick].filter((t) => !todo.includes(t))];
+		doneItems = change.clearDone ? [] : [...doneItems.filter((t) => !untick.includes(t)), ...tick.filter((t) => !doneItems.includes(t))];
 		showTodoCount();
-		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`, { method: 'POST', body: JSON.stringify({ add, remove }) })
+		const body = await fetch(`/__writer/ai/todo?slug=${encodeURIComponent(slug)}`, { method: 'POST', body: JSON.stringify(change) })
 			.then((r) => (r.ok ? r.json() : null))
 			.catch(() => null);
 		if (host.slug() !== slug) return;
@@ -1708,6 +1714,7 @@ export function createAssistant(host: Host) {
 			return refreshTodo();
 		}
 		todo = body.items ?? [];
+		doneItems = body.done ?? [];
 		showTodoCount();
 	}
 
@@ -1720,22 +1727,28 @@ export function createAssistant(host: Host) {
 			box.checked = done;
 			box.id = `todo-${Math.random().toString(36).slice(2, 9)}`;
 			box.setAttribute('aria-label', done ? `Untick: ${text}` : `Done: ${text}`);
-			box.addEventListener('change', () => {
-				if (box.checked) {
-					ticked.add(text);
-					changeTodo([], [text]);
-				} else {
-					ticked.delete(text);
-					changeTodo([text], []);
-				}
-			});
+			box.addEventListener('change', () => changeTodo(box.checked ? { tick: [text] } : { untick: [text] }));
 			const label = document.createElement('label');
 			label.htmlFor = box.id;
 			label.textContent = text;
 			li.append(box, label);
 			return li;
 		};
-		const rows = [...todo.filter((t) => !ticked.has(t)).map((t) => row(t, false)), ...[...ticked].filter((t) => !todo.includes(t)).map((t) => row(t, true))];
+		const rows: HTMLLIElement[] = todo.map((t) => row(t, false));
+		if (doneItems.length) {
+			const head = document.createElement('li');
+			head.className = 'done-head';
+			const label = document.createElement('span');
+			label.textContent = `Done (${doneItems.length})`;
+			const clear = document.createElement('button');
+			clear.type = 'button';
+			clear.className = 'small quiet';
+			clear.textContent = 'Clear done';
+			clear.title = 'Forget the ticked-off items';
+			clear.addEventListener('click', () => changeTodo({ clearDone: true }));
+			head.append(label, clear);
+			rows.push(head, ...doneItems.map((t) => row(t, true)));
+		}
 		if (!rows.length) {
 			const li = document.createElement('li');
 			li.className = 'empty';
@@ -1753,7 +1766,6 @@ export function createAssistant(host: Host) {
 		}
 		archiveEl.hidden = true;
 		sourcesPanel.close();
-		ticked.clear();
 		todoEl.hidden = false;
 		renderTodo();
 		await refreshTodo();
@@ -1768,7 +1780,7 @@ export function createAssistant(host: Host) {
 		const text = todoInput.value.replace(/\s+/g, ' ').trim();
 		if (!text) return;
 		todoInput.value = '';
-		changeTodo([text], []);
+		changeTodo({ add: [text] });
 	});
 
 	/** Conversations started over with New chat, for this post: view, reopen or delete. */
