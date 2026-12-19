@@ -29,7 +29,18 @@ export interface Host {
 }
 
 type CardStatus = 'open' | 'applied' | 'dismissed';
-type Card = { kind: 'card'; id: string; tool: string; input: Record<string, any>; status: CardStatus; rejected?: boolean; later?: boolean };
+type Card = {
+	kind: 'card';
+	id: string;
+	tool: string;
+	input: Record<string, any>;
+	status: CardStatus;
+	rejected?: boolean;
+	later?: boolean;
+	/** A set_field card he settled: the value he picked, or kept over the options (decision 0020). */
+	kept?: boolean;
+	value?: string;
+};
 type Compacted = { kind: 'compacted'; summary: string; before: number; after: number; trigger: 'auto' | 'manual' };
 type Mine = { kind: 'user'; text: string; message?: string; selection?: string };
 type BriefNote = { kind: 'brief'; target: 'brief' | 'profile'; section: string; added: string[]; removed: string[] };
@@ -923,14 +934,16 @@ export function createAssistant(host: Host) {
 						? card.tool === 'comment'
 							? 'Done'
 							: 'Applied'
-						: card.rejected
+						: card.kept
+							? 'Kept yours'
+							: card.rejected
 							? 'Dismissed · not again'
 							: card.later
 								? 'Dismissed · in To do'
 								: 'Dismissed';
 				h.append(s);
 				// Dismissing only hides a card. Keeping it for later, or never seeing it again, are separate choices.
-				if (card.status === 'dismissed' && !card.rejected && !card.later) {
+				if (card.status === 'dismissed' && !card.rejected && !card.later && !card.kept) {
 					const link = (label: string, title: string, fn: () => void) => {
 						const b = document.createElement('button');
 						b.type = 'button';
@@ -1017,13 +1030,20 @@ export function createAssistant(host: Host) {
 					b.addEventListener('click', () => {
 						host.setField(x.field, option);
 						host.saved();
-						setStatus(card, 'applied');
+						setStatus(card, 'applied', { value: option });
 						host.toast(`${x.field === 'title' ? 'Title' : 'Description'} updated.`);
 					});
 					list.append(b);
 				}
 				el.append(list);
-				if (card.status === 'open') button('Dismiss', () => setStatus(card, 'dismissed'));
+				// Turning down the options keeps his own, which settles it for every tab. With nothing of his
+				// own to keep, it's a plain Dismiss (decision 0020).
+				const field = x.field === 'description' ? 'description' : 'title';
+				const current = host.post()[field]?.trim();
+				if (card.status === 'open' && current)
+					button('Keep mine', () => setStatus(card, 'dismissed', { value: host.post()[field].trim() || undefined })).title =
+						`Keep “${trim(current, 80)}”. No tab will offer ${x.field === 'title' ? 'titles' : 'descriptions'} again unless you ask.`;
+				else if (card.status === 'open') button('Dismiss', () => setStatus(card, 'dismissed'));
 				break;
 			}
 		}
@@ -1036,10 +1056,14 @@ export function createAssistant(host: Host) {
 		countHere();
 	}
 
-	async function setStatus(card: Card, status: CardStatus, how: { reject?: boolean; later?: boolean } = {}) {
+	async function setStatus(card: Card, status: CardStatus, how: { reject?: boolean; later?: boolean; value?: string } = {}) {
 		card.status = status;
 		if (how.reject) card.rejected = true;
 		else if (how.later) card.later = true;
+		if (how.value !== undefined) {
+			card.value = how.value;
+			if (status === 'dismissed') card.kept = true;
+		}
 		rerenderCard(card);
 		const k = currentKey();
 		if (!k) return;

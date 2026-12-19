@@ -1,5 +1,6 @@
-// Two panel bugs, checked in a real page: a card that quotes an image's alt text is found and
-// applies (ASH-73), and ticked To do items are still there after a reload (ASH-72). Uses a
+// Panel bugs, checked in a real page: a card that quotes an image's alt text is found and
+// applies (ASH-73), ticked To do items are still there after a reload (ASH-72), and a title
+// picked or kept from a title card is recorded as settled in the brief (ASH-85). Uses a
 // made-up post; works against any dev server backend, and makes no Claude calls.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,6 +33,9 @@ writeFileSync(
 			// What the real card sent: the alt text as the quote, the whole image as the replacement.
 			{ kind: 'card', id: 'alt_1', tool: 'suggest_edit', input: { quote: '1.00', replacement: `![${ALT}](/favicon.svg)`, reason: 'The alt text is currently "1.00".' }, status: 'open' },
 			{ kind: 'card', id: 'alt_2', tool: 'suggest_edit', input: { quote: ALT, replacement: 'Switching accounts from the header', reason: 'Plain text changes only the alt text.' }, status: 'open' },
+			{ kind: 'card', id: 'title_1', tool: 'set_field', input: { field: 'title', options: ['E2E title one', 'E2E title two'] }, status: 'open' },
+			{ kind: 'card', id: 'title_2', tool: 'set_field', input: { field: 'title', options: ['E2E title three', 'E2E title four'] }, status: 'open' },
+			{ kind: 'card', id: 'desc_1', tool: 'set_field', input: { field: 'description', options: ['E2E description one'] }, status: 'open' },
 		],
 	}),
 );
@@ -103,6 +107,30 @@ try {
 	let after = await todo({});
 	for (let t = 0; t < 30 && after.done.length; t++) { await sleep(100); after = await todo({}); } // the page sends changes in order
 	ok(after.done.length === 0 && after.items.length === 1, `Clear done forgets ticked items (${JSON.stringify(after)})`);
+
+	// ----- ASH-85: a title picked or kept is settled for every tab -----
+	const decisions = async () => (await (await fetch(`${BASE}/__writer/ai/notes?slug=${fx.slug}`)).json()).text.match(/## Decisions\n[^\n]*\n((?:- .*\n?)*)/)?.[1].trim() ?? '';
+	await open();
+	await waitFor(`!!${card('title_1')}`);
+	ok((await js(`!!${button('title_1', 'Keep mine')} && !${button('title_1', 'Dismiss')}`)) === true, 'a title card offers Keep mine in place of Dismiss');
+	ok((await js(`!!${button('desc_1', 'Dismiss')} && !${button('desc_1', 'Keep mine')}`)) === true, '…but an empty description has nothing to keep: plain Dismiss');
+	await shot('fix-title-open');
+	await js(`${button('title_1', 'Keep mine')}.click()`);
+	for (let t = 0; t < 30 && !(await decisions()); t++) await sleep(100);
+	ok((await decisions()) === `- Title: "${fx.title}" (he kept his own over the options offered; settled)`, `Keep mine records his title under Decisions (${JSON.stringify(await decisions())})`);
+	ok((await js(`${card('title_1')}.querySelector('.card-status').textContent`)) === 'Kept yours', '…and the card says Kept yours');
+	ok((await js(`!${card('title_1')}.querySelector('.card-never')`)) === true, '…with no Save for later or Don\'t suggest again');
+	await js(`[...${card('title_2')}.querySelectorAll('.option')].find(b => b.textContent === 'E2E title four').click()`);
+	for (let t = 0; t < 30 && !(await decisions()).includes('four'); t++) await sleep(100);
+	ok((await decisions()) === '- Title: "E2E title four" (he picked it; settled)', `picking an option replaces it (${JSON.stringify(await decisions())})`);
+	ok((await js(`document.getElementById('title').value`)) === 'E2E title four', '…and fills the title field');
+	await js(`${button('desc_1', 'Dismiss')}.click()`);
+	await sleep(600);
+	ok(!(await decisions()).includes('Description'), 'a plain Dismiss settles nothing');
+	await open(); // the reload
+	await waitFor(`!!${card('title_1')}`);
+	ok((await js(`${card('title_1')}.querySelector('.card-status').textContent`)) === 'Kept yours', 'after a reload the card still says Kept yours');
+	await shot('fix-title-settled');
 } catch (e) {
 	fails++;
 	console.log(`FAIL  ${e.message}`);

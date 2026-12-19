@@ -33,3 +33,4 @@ This folder records why the project is the way it is, so that settled questions 
 | [0017](decisions/0017-sources-for-a-post.md) | Sources for a post: files, pasted text and saved pages that Claude reads when needed | Accepted |
 | [0018](decisions/0018-post-statuses.md) | Post statuses: a `status` key beside `draft`, not in place of it | Accepted |
 | [0019](decisions/0019-archive-and-trash.md) | Archive is a flag; Delete moves a post and everything that belongs to it to a 30-day trash | Accepted |
+| [0020](decisions/0020-settled-title.md) | A title or description he picks or keeps is settled, and every tab knows | Accepted |
