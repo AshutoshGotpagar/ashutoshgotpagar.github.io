@@ -13,7 +13,7 @@ Headless-Chromium tests for `/write`. They need nothing beyond `node` and the sy
 | `statuses.test.mjs` | 29 checks of post statuses (ASH-75): the list groups by status, search and the chips filter it, the badge menu moves a post between Idea, Draft and Ready and writes the front matter, and a published post refuses; plus `status-*` screenshots, light and dark | none |
 | `ideas.test.mjs` | 24 checks of the ideas inbox (ASH-76): + Idea by keyboard, listed under Ideas with its line and not opened, Cancel, the idea bar, Start writing, Start with an interview (opens the Interview tab and sends its starter); plus `idea-*` screenshots | none: the page's `/ai/status` and `/ai/chat` requests are stubbed |
 | `archive.test.mjs` | 29 checks of archive and the trash (ASH-78): Archive, Restore from the bar and the menu, Delete… (Cancel and confirm), everything that belongs to the post moving to `.writer/trash/` and back with Restore (including a kept Ctrl+J suggestion, shown again), and published posts refused; plus `archive-*` screenshots | none |
-| `assistant.test.mjs` | 106 checks of the Claude panel and inline rewrite, including tabs, the brief and To do, against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
+| `assistant.test.mjs` | 146 checks of the Claude panel and inline rewrite, including tabs, the brief, To do, and compact cards with review mode at laptop size (ASH-64), against `fake-anthropic.mjs` | none (it refuses to run against the real backend) |
 
 Screenshots go to `~/.cache/headless-tests/out/<project>/`. Each script exits non-zero if a check fails.
 
