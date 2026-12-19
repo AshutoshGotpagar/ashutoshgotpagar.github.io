@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Agent, type Effort, INLINE, type ModelName, agent as agentFor } from './agents';
-import { CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, PROFILE_SECTIONS, TODO, formatNotes } from './brief';
+import { CLAUDE_BRIEF_SECTIONS, DONE, NotesStore, PROFILE_SECTIONS, TODO, changeNotes, formatNotes } from './brief';
 import { pageProfile } from './check';
 import { HttpError, type Posts } from './posts';
 import { SourcesStore } from './sources';
@@ -604,13 +604,20 @@ export class Assistant {
 	 */
 	async changeTodo(slug: string, change: { add?: string[]; remove?: string[]; tick?: string[]; untick?: string[]; clearDone?: boolean }) {
 		const { add = [], remove = [], tick = [], untick = [] } = change;
-		if (add.length || remove.length || tick.length) await this.notes.change('brief', slug, TODO, add, [...remove, ...tick]);
-		if (tick.length) await this.notes.change('brief', slug, DONE, tick, []);
-		if (untick.length) {
-			await this.notes.change('brief', slug, DONE, [], untick);
-			await this.notes.change('brief', slug, TODO, untick, []);
-		}
-		if (change.clearDone) await this.notes.change('brief', slug, DONE, [], (await this.notes.brief(slug)).get(DONE) ?? []);
+		// One read and one write, so the move between sections can't be split by another change.
+		await this.notes.edit('brief', slug, (notes) => {
+			const all = { added: [] as string[], removed: [] as string[] };
+			const step = (section: string, a: string[], r: string[]) => {
+				const c = changeNotes(notes, section, a, r);
+				all.added.push(...c.added);
+				all.removed.push(...c.removed);
+			};
+			step(TODO, add, [...remove, ...tick]);
+			step(DONE, tick, untick);
+			step(TODO, untick, []);
+			if (change.clearDone) step(DONE, [], [...(notes.get(DONE) ?? [])]);
+			return all;
+		});
 		return this.todoList(slug);
 	}
 

@@ -46,6 +46,26 @@ describe('To do in the brief (decision 0015)', () => {
 	});
 });
 
+describe('NotesStore', () => {
+	test('changes made at the same time all land (ASH-72)', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'brief-test-'));
+		try {
+			const store = new NotesStore(root);
+			const items = Array.from({ length: 20 }, (_, i) => `Item ${i}`);
+			await Promise.all(items.map((i) => store.change('brief', 'race', TODO, [i], [])));
+			expect((await store.brief('race')).get(TODO)).toEqual(items);
+			// A tick (To do → Done) and Claude adding a fact at the same moment.
+			await Promise.all([store.change('brief', 'race', TODO, [], ['Item 3']), store.change('brief', 'race', DONE, ['Item 3'], []), store.change('brief', 'race', 'Facts', ['Uses Omarchy'], [])]);
+			const brief = await store.brief('race');
+			expect(brief.get(TODO)).not.toContain('Item 3');
+			expect(brief.get(DONE)).toEqual(['Item 3']);
+			expect(brief.get('Facts')).toEqual(['Uses Omarchy']);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+});
+
 describe('Save for later', () => {
 	test('turns each kind of card into one To do line', () => {
 		expect(todoItem('comment', { quote: 'Then I tried a userscript.', note: 'A GIF of the switcher would show this.' })).toBe(
