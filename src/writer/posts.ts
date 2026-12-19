@@ -69,7 +69,7 @@ function isDate(value: unknown): value is string {
 }
 
 /** Splits a post file into its YAML frontmatter and Markdown body. */
-function split(source: string): { yaml: string; body: string } {
+export function split(source: string): { yaml: string; body: string } {
 	const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
 	if (!match) return { yaml: '', body: source };
 	return { yaml: match[1], body: match[2].replace(/^\r?\n/, '') };

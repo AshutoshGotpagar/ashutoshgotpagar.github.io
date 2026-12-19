@@ -6,12 +6,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { AstroIntegration } from 'astro';
+import type { AstroIntegration, AstroIntegrationLogger } from 'astro';
 import { type ViteDevServer, loadEnv } from 'vite';
 import { MODES, agents, modelLabel } from './agents';
 import { Assistant, type CardStatus, type ChatEvent, describe } from './ai';
 import { ApiBackend } from './api-backend';
 import { ClaudeCodeBackend } from './claude-code';
+import { History } from './history';
 import { LiveSite, UNPUBLISH, type Unpublish } from './live';
 import { HttpError, Posts, assertSlug } from './posts';
 import { TRASH_DAYS, Trash } from './trash';
@@ -50,7 +51,7 @@ export default function writer(): AstroIntegration {
 					const url = new URL(req.url ?? '/', 'http://localhost');
 					const slug = url.searchParams.get('slug');
 					if (req.method !== 'GET' && slug && !url.pathname.startsWith('/ai/')) lastWrite = { slug, at: Date.now() };
-					handle(req, res, posts, ai, root).catch((err) => {
+					handle(req, res, posts, ai, root, logger).catch((err) => {
 						const status = err instanceof HttpError ? err.status : 500;
 						if (status === 500) logger.error(String(err?.stack ?? err));
 						send(res, status, { error: err?.message ?? String(err) });
@@ -93,8 +94,9 @@ function scopeReloads(server: ViteDevServer) {
 	}
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, ai: Assistant, root: string) {
+async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, ai: Assistant, root: string, logger: AstroIntegrationLogger) {
 	const url = new URL(req.url ?? '/', 'http://localhost');
+	const history = new History(root, posts);
 	const route = `${req.method} ${url.pathname}`;
 	const slug = () => assertSlug(url.searchParams.get('slug'));
 	const live = () => new LiveSite(root, posts, new Trash(root, posts));
@@ -122,9 +124,27 @@ async function handle(req: IncomingMessage, res: ServerResponse, posts: Posts, a
 			}
 			// Unlisting commits and pushes, so it goes through POST /unpublish and /relist only.
 			const { unlisted: _unlisted, takenDown: _takenDown, ...fields } = data ?? {};
+			const before = await history.before(s).catch(() => null);
 			await posts.write(s, fields, typeof body === 'string' ? body : undefined);
-			return send(res, 200, { ok: true });
+			// Keeps the text this save replaced, every few minutes at most (ASH-80, decision 0025).
+			// A snapshot that fails never fails the save.
+			const version = await history.saved(s, before).catch((err) => {
+				logger.warn(`Couldn't keep a version of ${s}: ${err?.message ?? err}`);
+				return null;
+			});
+			return send(res, 200, { ok: true, version: version?.id ?? null });
 		}
+
+		// Version history (ASH-80, decision 0025): the kept versions, one with its text, and Restore,
+		// which keeps the text there now as a version first.
+		case 'GET /history':
+			return send(res, 200, { versions: await history.list(slug()) });
+
+		case 'GET /history/version':
+			return send(res, 200, await history.read(slug(), url.searchParams.get('id') ?? ''));
+
+		case 'POST /history/restore':
+			return send(res, 200, await history.restore(slug(), url.searchParams.get('id') ?? ''));
 
 		// A Ctrl+J suggestion waiting for Accept or Reject, kept so a reload doesn't lose it.
 		case 'GET /ai/pending': {

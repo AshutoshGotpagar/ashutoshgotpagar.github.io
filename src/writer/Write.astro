@@ -45,6 +45,7 @@ import { Font } from 'astro:assets';
 				<label id="planned-field" class="date-field post-only"><span class="label">Target</span><input id="plannedDate" type="date" title="Target publish date" /></label>
 				<label id="pub-field" class="date-field post-only"><span class="label">Published</span><input id="pubDate" type="date" /></label>
 				<span id="status" class="status post-only" aria-live="polite"></span>
+				<button id="history-open" type="button" class="quiet small history-btn post-only" title="History: earlier versions of this post, kept as you edit" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></svg><span class="history-label">History</span></button>
 				<span class="spacer"></span>
 				<div class="segmented post-only" role="group" aria-label="Side panel">
 					<button id="seg-preview" aria-pressed="false" title="Show the post page beside the editor">Preview</button>
@@ -257,6 +258,30 @@ import { Font } from 'astro:assets';
 				<button type="button" id="trash-empty" class="danger-quiet" hidden>Empty trash</button>
 				<span class="spacer"></span>
 				<button type="button" id="trash-close">Close</button>
+			</div>
+		</dialog>
+
+		<dialog id="history-dialog" class="history-dialog" aria-labelledby="history-title">
+			<div class="history-head">
+				<h2 id="history-title">History</h2>
+				<p class="dialog-hint">A version is kept every few minutes while you edit: the last 50, plus one for each earlier day. Restoring one keeps the text you have now as a version too.</p>
+			</div>
+			<div class="history-body">
+				<ul id="history-list" class="history-list" role="listbox" aria-label="Versions, newest first"></ul>
+				<section class="history-col" aria-labelledby="history-old-label">
+					<h3 id="history-old-label">Earlier version</h3>
+					<div id="history-old-text" class="history-text" tabindex="0"></div>
+				</section>
+				<section class="history-col" aria-labelledby="history-new-label">
+					<h3 id="history-new-label">Now</h3>
+					<div id="history-new-text" class="history-text" tabindex="0"></div>
+				</section>
+			</div>
+			<div class="dialog-actions">
+				<span id="history-summary" class="history-summary" aria-live="polite"></span>
+				<span class="spacer"></span>
+				<button type="button" id="history-close">Close</button>
+				<button type="button" id="history-restore" class="primary" disabled>Restore this version</button>
 			</div>
 		</dialog>
 
@@ -1000,6 +1025,232 @@ import { Font } from 'astro:assets';
 			}
 			.trash-dialog .dialog-actions .spacer {
 				flex: 1;
+			}
+
+			/* ---------- history (ASH-80) ---------- */
+			button.history-btn svg {
+				width: 15px;
+				height: 15px;
+				fill: none;
+				stroke: currentColor;
+				stroke-width: 2;
+				stroke-linecap: round;
+				stroke-linejoin: round;
+			}
+			dialog.history-dialog {
+				width: min(1180px, calc(100vw - 2em));
+				height: min(820px, calc(100dvh - 2em));
+				max-height: none;
+				padding: 1.1em 1.3em 1em;
+			}
+			.history-dialog[open] {
+				display: flex;
+				flex-direction: column;
+			}
+			.history-head h2 {
+				margin-bottom: 0.2em;
+			}
+			.history-head .dialog-hint {
+				margin: 0 0 0.8em;
+			}
+			.history-body {
+				flex: 1;
+				min-height: 0;
+				display: grid;
+				grid-template-columns: 190px minmax(0, 1fr) minmax(0, 1fr);
+				gap: 0.9em;
+			}
+			.history-list {
+				list-style: none;
+				margin: 0;
+				padding: 0 0.3em 0 0;
+				overflow-y: auto;
+				border-right: 1px solid var(--line);
+			}
+			.history-list li.day {
+				font-size: 0.75em;
+				font-weight: 700;
+				letter-spacing: 0.05em;
+				text-transform: uppercase;
+				color: var(--muted);
+				padding: 0.9em 0.55em 0.3em;
+			}
+			.history-list li.day:first-child {
+				padding-top: 0.2em;
+			}
+			.history-list li.none {
+				color: var(--muted);
+				font-size: 0.88em;
+				line-height: 1.45;
+				padding: 0.4em 0.55em;
+			}
+			.history-list button {
+				display: grid;
+				grid-template-columns: auto 1fr;
+				align-items: baseline;
+				column-gap: 0.6em;
+				row-gap: 0.15em;
+				width: 100%;
+				text-align: left;
+				border-color: transparent;
+				background: none;
+				padding: 0.4em 0.55em;
+			}
+			.history-list button:hover {
+				background: var(--hover);
+				border-color: transparent;
+			}
+			.history-list button[aria-selected='true'] {
+				background: var(--accent-soft);
+				color: var(--text-strong);
+			}
+			.history-list .day-inline {
+				display: none;
+				font-weight: 400;
+			}
+			.history-list .time {
+				font-weight: 600;
+				font-variant-numeric: tabular-nums;
+			}
+			.history-list small {
+				color: var(--muted);
+				font-size: 0.82em;
+				justify-self: end;
+			}
+			.history-list .tag {
+				grid-column: 1 / -1;
+				font-size: 0.75em;
+				color: var(--warn);
+			}
+			.history-col {
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+				min-width: 0;
+			}
+			.history-col h3 {
+				margin: 0 0 0.45em;
+				font-size: 0.8em;
+				font-weight: 700;
+				letter-spacing: 0.03em;
+				color: var(--muted);
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.history-text {
+				position: relative;
+				flex: 1;
+				min-height: 0;
+				overflow-y: auto;
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				background: var(--bg);
+				padding: 0.8em 1em;
+				font-size: 0.88em;
+				line-height: 1.55;
+			}
+			.history-text:focus-visible {
+				outline: 2px solid var(--ring);
+				outline-offset: 1px;
+			}
+			.history-text .doc-title {
+				font-size: 1.25em;
+				font-weight: 700;
+				color: var(--text-strong);
+				line-height: 1.3;
+			}
+			.history-text .doc-desc {
+				color: var(--muted);
+				margin: 0.2em 0 0.9em;
+			}
+			.history-text .doc-desc.none {
+				font-style: italic;
+			}
+			.history-text .differs {
+				background: var(--draft-bg);
+				border-radius: 4px;
+			}
+			.history-text .row {
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+				padding: 0 0.35em;
+				margin: 0 -0.35em;
+				border-radius: 4px;
+			}
+			.history-text .row.heading {
+				font-weight: 700;
+				color: var(--text-strong);
+				margin-top: 0.3em;
+			}
+			.history-text .placeholder {
+				margin: 0;
+				color: var(--muted);
+			}
+			.history-text .row.blank {
+				height: 0.6em;
+			}
+			#history-old-text .row.del,
+			#history-old-text mark {
+				background: var(--del-bg);
+				color: var(--del-text);
+			}
+			#history-new-text .row.ins,
+			#history-new-text mark {
+				background: var(--ins-bg);
+				color: var(--ins-text);
+			}
+			.history-text mark {
+				border-radius: 3px;
+				padding: 0 0.1em;
+			}
+			.history-summary {
+				font-size: 0.88em;
+				color: var(--muted);
+			}
+			.history-dialog .dialog-actions {
+				align-items: center;
+				margin-top: 0.8em;
+			}
+			.history-dialog .dialog-actions .spacer {
+				flex: 1;
+			}
+			@media (max-width: 900px) {
+				.history-body {
+					grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+					grid-template-rows: auto minmax(0, 1fr);
+				}
+				.history-list {
+					grid-column: 1 / -1;
+					display: flex;
+					gap: 0.25em;
+					overflow-x: auto;
+					overflow-y: hidden;
+					border-right: none;
+					border-bottom: 1px solid var(--line);
+					padding: 0 0 0.4em;
+				}
+				.history-list li.day {
+					display: none;
+				}
+				.history-list li.none {
+					padding: 0.2em 0;
+				}
+				.history-list button {
+					width: auto;
+					white-space: nowrap;
+				}
+				.history-list .tag {
+					display: none;
+				}
+				.history-list .day-inline {
+					display: inline;
+				}
+			}
+			@media (max-width: 760px) {
+				.history-label {
+					display: none;
+				}
 			}
 			.head-actions {
 				display: flex;
