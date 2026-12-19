@@ -117,6 +117,28 @@ describe('findQuote', () => {
 		// Inside code a backslash is literal.
 		expect(normQuote('`a\\.b`')).toBe('a\\.b');
 	});
+	test('a quote that spaces inline code or punctuation differently is still found (ASH-84)', () => {
+		// The post wrote `` Ctrl + ` ``: Markdown drops the padding, so the text is "Ctrl + `, then".
+		// Claude's quote kept the padding: "Ctrl + ` , then". The blockquote after it is another block.
+		const code = schema.text('Ctrl + `', [schema.marks.inlineCode.create()]);
+		const d = doc(
+			n.paragraph.create(null, [schema.text('I press '), code, schema.text(', then type what I want:')]),
+			n.blockquote.create(null, [p('make the dock hide itself')]),
+			p('It worked the first time.'),
+		);
+		const quote = 'I press Ctrl + ` , then type what I want:\nmake the dock hide itself\nIt worked the first time.';
+		const hit = findQuote(d, quote);
+		expect(hit).not.toBeNull();
+		expect(d.textBetween(hit!.from, hit!.to, '|')).toBe('I press Ctrl + `, then type what I want:|make the dock hide itself|It worked the first time.');
+		// Spacing around punctuation and code edges, either way round.
+		expect(findQuote(d, 'I press Ctrl+`, then')).not.toBeNull();
+		expect(findQuote(d, 'It worked the first time .')).not.toBeNull();
+		// An exact match still wins over a looser one elsewhere.
+		const twice = doc(p('a b c'), p('abc'));
+		expect(twice.textBetween(findQuote(twice, 'abc')!.from, findQuote(twice, 'abc')!.to)).toBe('abc');
+		// Ignoring spaces doesn't make unrelated text match.
+		expect(findQuote(d, 'I press Ctrl + ` , then type what I need')).toBeNull();
+	});
 	test('falls back to the quote as written when the post has the syntax literally', () => {
 		expect(findQuote(doc(p('Use ** for bold, like **this**.')), 'Use ** for bold, like **this**.')).not.toBeNull();
 	});
