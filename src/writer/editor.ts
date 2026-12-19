@@ -22,6 +22,7 @@ interface PostData {
 	plannedDate: string;
 	draft: boolean;
 	status: PostStatus;
+	archived: boolean;
 }
 interface PostSummary extends PostData {
 	slug: string;
@@ -89,6 +90,9 @@ const dialog = $<HTMLDialogElement>('new-dialog');
 const ideaDialog = $<HTMLDialogElement>('idea-dialog');
 const ideaForm = $<HTMLFormElement>('idea-form');
 const ideaBar = $('idea-bar');
+const archivedBar = $('archived-bar');
+const trashDialog = $<HTMLDialogElement>('trash-dialog');
+const trashList = $<HTMLUListElement>('trash-list');
 const newForm = $<HTMLFormElement>('new-form');
 const toastEl = $('toast');
 
@@ -142,12 +146,16 @@ function prettyDate(date: string) {
 async function loadPosts() {
 	posts = await api<PostSummary[]>('/posts');
 	renderLists();
+	refreshTrashCount();
 }
 
 // The list shows posts grouped by status (decision 0018). Drafts and Ready sort by target date,
 // Published newest first. Search matches the title (and the slug); a chip shows one status.
-type Filter = PostStatus | 'all';
+// Archived posts (decision 0019) leave their status group for a collapsed Archived group.
+type Filter = PostStatus | 'archived' | 'all';
+type Groups = Record<PostStatus | 'archived', PostSummary[]>;
 let filter: Filter = 'all';
+let archivedOpen = false;
 
 const EMPTY: Record<PostStatus, string> = {
 	idea: 'No ideas yet.',
@@ -159,9 +167,10 @@ const EMPTY: Record<PostStatus, string> = {
 const byTarget = (a: PostSummary, b: PostSummary) =>
 	(a.plannedDate || '9999').localeCompare(b.plannedDate || '9999') || a.title.localeCompare(b.title);
 
-function grouped(): Record<PostStatus, PostSummary[]> {
-	const groups = Object.fromEntries(STATUSES.map((s) => [s, [] as PostSummary[]])) as Record<PostStatus, PostSummary[]>;
-	for (const p of posts) groups[p.status ?? (p.draft ? 'draft' : 'published')].push(p);
+function grouped(): Groups {
+	const groups = Object.fromEntries([...STATUSES, 'archived'].map((s) => [s, [] as PostSummary[]])) as Groups;
+	for (const p of posts) groups[p.archived ? 'archived' : (p.status ?? (p.draft ? 'draft' : 'published'))].push(p);
+	groups.archived.sort((a, b) => a.title.localeCompare(b.title));
 	groups.idea.sort((a, b) => b.pubDate.localeCompare(a.pubDate) || a.title.localeCompare(b.title));
 	groups.draft.sort(byTarget);
 	groups.ready.sort(byTarget);
@@ -173,7 +182,7 @@ function matches(p: PostSummary, query: string) {
 	return !query || `${p.title}\n${p.slug}`.toLowerCase().includes(query);
 }
 
-function renderChips(groups: Record<PostStatus, PostSummary[]>) {
+function renderChips(groups: Groups) {
 	const chip = (value: Filter, label: string) => {
 		const b = document.createElement('button');
 		b.type = 'button';
@@ -189,6 +198,7 @@ function renderChips(groups: Record<PostStatus, PostSummary[]>) {
 	chipsEl.replaceChildren(
 		chip('all', 'All'),
 		...STATUSES.filter((s) => groups[s].length || filter === s).map((s) => chip(s, `${STATUS_GROUP[s]} ${groups[s].length}`)),
+		...(groups.archived.length || filter === 'archived' ? [chip('archived', `Archived ${groups.archived.length}`)] : []),
 	);
 }
 
@@ -221,6 +231,29 @@ function renderLists() {
 		const ul = document.createElement('ul');
 		ul.replaceChildren(...(shown.length ? shown.map(item) : [none(EMPTY[status])]));
 		section.append(h3, ul);
+		sections.push(section);
+	}
+	// Archived: collapsed unless its chip is on or a search finds something in it.
+	const archived = groups.archived.filter((p) => matches(p, query));
+	if ((filter === 'all' || filter === 'archived') && (query ? archived.length : groups.archived.length || filter === 'archived')) {
+		const section = document.createElement('section');
+		section.dataset.status = 'archived';
+		const details = document.createElement('details');
+		details.open = archivedOpen || filter === 'archived' || !!query;
+		details.addEventListener('toggle', () => {
+			if (!query && filter === 'all') archivedOpen = details.open;
+		});
+		const summary = document.createElement('summary');
+		const h3 = document.createElement('h3');
+		const count = document.createElement('span');
+		count.className = 'count';
+		count.textContent = query ? `(${archived.length} of ${groups.archived.length})` : `(${groups.archived.length})`;
+		h3.append('Archived ', count);
+		summary.append(h3);
+		const ul = document.createElement('ul');
+		ul.replaceChildren(...(archived.length ? archived.map(item) : [none('Nothing archived.')]));
+		details.append(summary, ul);
+		section.append(details);
 		sections.push(section);
 	}
 	if (!sections.length) sections.push(none(query ? `No posts match “${searchIn.value.trim()}”.` : 'No posts.'));
@@ -476,11 +509,13 @@ const STATUS_HINT: Record<ChoosableStatus, string> = {
 function showState(p: PostSummary) {
 	const status = p.status ?? (p.draft ? 'draft' : 'published');
 	const live = status === 'published';
-	stateBadge.textContent = live ? 'Live' : STATUS_LABEL[status];
-	stateBadge.className = `state ${live ? 'live' : status}`;
+	stateBadge.textContent = live ? 'Live' : p.archived ? 'Archived' : STATUS_LABEL[status];
+	stateBadge.className = `state ${live ? 'live' : p.archived ? 'archived' : status}`;
 	stateBadge.dataset.status = status;
+	stateBadge.dataset.archived = String(p.archived);
 	stateBadge.disabled = live;
-	ideaBar.hidden = status !== 'idea';
+	ideaBar.hidden = status !== 'idea' || p.archived;
+	archivedBar.hidden = !p.archived;
 	stateBadge.title = live ? 'Published. Changing a live post\'s status comes with Unpublish.' : 'Change the status';
 	closeStatusMenu();
 	plannedField.hidden = !p.draft;
@@ -503,6 +538,29 @@ function closeStatusMenu(focusBadge = false) {
 function openStatusMenu() {
 	if (!current || !current.draft) return;
 	const now = current.status;
+	const action = (id: string, label: string, hint: string, run: () => void, danger = false) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.setAttribute('role', 'menuitem');
+		b.dataset.action = id;
+		if (danger) b.className = 'danger-text';
+		const small = document.createElement('small');
+		small.textContent = hint;
+		b.append(label, small);
+		b.addEventListener('click', () => {
+			closeStatusMenu(true);
+			run();
+		});
+		return b;
+	};
+	const del = action('delete', 'Delete…', 'Moves it to Trash for 30 days', () => deletePost(), true);
+	if (current.archived) {
+		statusMenu.replaceChildren(action('restore', 'Restore', `Back to ${STATUS_GROUP[now]}`, () => setArchived(false)), document.createElement('hr'), del);
+		statusMenu.hidden = false;
+		stateBadge.setAttribute('aria-expanded', 'true');
+		statusMenu.querySelector<HTMLButtonElement>('button')?.focus();
+		return;
+	}
 	statusMenu.replaceChildren(
 		...CHOOSABLE.map((s) => {
 			const b = document.createElement('button');
@@ -519,6 +577,9 @@ function openStatusMenu() {
 			});
 			return b;
 		}),
+		document.createElement('hr'),
+		action('archive', 'Archive', 'Set it aside under Archived', () => setArchived(true)),
+		del,
 	);
 	statusMenu.hidden = false;
 	stateBadge.setAttribute('aria-expanded', 'true');
@@ -542,26 +603,160 @@ document.addEventListener('pointerdown', (e) => {
 	if (!statusMenu.hidden && !(e.target as Element).closest('.status-wrap')) closeStatusMenu();
 });
 
-/** Moves the open post between Idea, Draft and Ready: only the front matter's `status` changes. */
-async function setPostStatus(status: ChoosableStatus) {
+/** Changes the open post's front matter (status or archived) after any pending save. */
+async function changePost(change: Partial<Pick<PostData, 'status' | 'archived'>>, done: string) {
 	const post = current;
-	if (!post || post.status === status) return;
+	if (!post) return;
 	await saveNow();
 	pending = pending.then(async () => {
 		try {
-			await api(`/post?slug=${post.slug}`, { method: 'PUT', body: JSON.stringify({ data: { status }, seq: nextSeq() }) });
-			post.status = status;
+			await api(`/post?slug=${post.slug}`, { method: 'PUT', body: JSON.stringify({ data: change, seq: nextSeq() }) });
+			Object.assign(post, change);
 			const summary = posts.find((p) => p.slug === post.slug);
-			if (summary) summary.status = status;
+			if (summary) Object.assign(summary, change);
 			if (current === post) showState(post);
 			renderLists();
-			setStatus(`Marked ${STATUS_LABEL[status]}`);
+			setStatus(done);
 		} catch (err) {
 			toast((err as Error).message, true);
 		}
 	});
 	return pending;
 }
+
+/** Moves the open post between Idea, Draft and Ready: only the front matter's `status` changes. */
+async function setPostStatus(status: ChoosableStatus) {
+	if (!current || current.status === status) return;
+	return changePost({ status }, `Marked ${STATUS_LABEL[status]}`);
+}
+
+/** Archive sets a post aside, Restore brings it back to its status group (ASH-78). */
+async function setArchived(archived: boolean) {
+	if (!current || current.archived === archived) return;
+	await changePost({ archived }, archived ? 'Archived' : 'Restored');
+	if (current) toast(archived ? "Archived. It's listed under Archived until you restore it." : `Restored to ${STATUS_GROUP[current.status]}.`);
+}
+$('archived-restore').addEventListener('click', () => setArchived(false));
+
+// ---------- delete and trash (ASH-78, decision 0019) ----------
+
+interface TrashItem {
+	id: string;
+	slug: string;
+	title: string;
+	status: PostStatus;
+	archived: boolean;
+	deletedAt: string;
+	expiresAt: string;
+	tracked: boolean;
+}
+
+/** Back to the empty page, as if no post had been opened. */
+async function closePost() {
+	current = null;
+	await unmountEditor();
+	wrap.hidden = true;
+	empty.hidden = false;
+	mdxNote.hidden = true;
+	preview.src = 'about:blank';
+	layout.setPostOpen(false);
+	history.pushState({}, '', '/write');
+	document.title = 'Write · my-site';
+	setStatus('');
+	assistant.postChanged();
+}
+
+async function deletePost() {
+	const post = current;
+	if (!post || !post.draft) return;
+	const title = titleIn.value || post.slug;
+	const ok = await confirmDialog({
+		title: `Delete "${title}"?`,
+		body: [
+			'It moves to Trash with its images, Claude chats, brief and sources.',
+			'You can restore it from Trash, at the bottom of the post list, for 30 days.',
+		],
+		confirm: 'Delete',
+		danger: true,
+	});
+	if (!ok || current !== post) return;
+	await saveNow();
+	if (reviewTimer !== undefined) saveReview(); // a kept Ctrl+J suggestion goes to the trash with it
+	await pending;
+	try {
+		const item = await api<TrashItem>(`/post?slug=${post.slug}`, { method: 'DELETE' });
+		await closePost();
+		await loadPosts();
+		toast(
+			`Moved “${item.title || item.slug}” to Trash.` +
+				(item.tracked ? ' Its file was in git, so git shows it as deleted until you restore it or commit that.' : ''),
+		);
+	} catch (err) {
+		toast((err as Error).message, true);
+	}
+}
+
+async function refreshTrashCount() {
+	const items = await api<TrashItem[]>('/trash').catch(() => null);
+	if (!items) return null;
+	$('trash-count').textContent = items.length ? `(${items.length})` : '';
+	return items;
+}
+
+function ago(iso: string) {
+	const mins = Math.round((Date.now() - new Date(iso).valueOf()) / 60_000);
+	if (mins < 1) return 'just now';
+	if (mins < 60) return `${mins} min ago`;
+	const hours = Math.round(mins / 60);
+	if (hours < 24) return `${hours} h ago`;
+	const days = Math.round(hours / 24);
+	return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+async function renderTrash() {
+	const items = (await refreshTrashCount()) ?? [];
+	if (!items.length) {
+		trashList.replaceChildren(none('Trash is empty.'));
+		return;
+	}
+	trashList.replaceChildren(
+		...items.map((t) => {
+			const li = document.createElement('li');
+			li.dataset.id = t.id;
+			const what = document.createElement('div');
+			what.className = 'what';
+			const small = document.createElement('small');
+			const gone = new Date(t.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+			small.textContent = `${STATUS_LABEL[t.status]}${t.archived ? ', archived' : ''} · deleted ${ago(t.deletedAt)} · gone for good ${gone}`;
+			what.append(t.title || t.slug, small);
+			const restore = document.createElement('button');
+			restore.type = 'button';
+			restore.textContent = 'Restore';
+			restore.addEventListener('click', async () => {
+				restore.disabled = true;
+				try {
+					await api(`/trash/restore?id=${encodeURIComponent(t.id)}`, { method: 'POST' });
+					trashDialog.close();
+					await loadPosts();
+					await openPost(t.slug);
+					toast(`Restored “${t.title || t.slug}”.`);
+				} catch (err) {
+					restore.disabled = false;
+					toast((err as Error).message, true);
+				}
+			});
+			li.append(what, restore);
+			return li;
+		}),
+	);
+}
+
+$('trash-open').addEventListener('click', async () => {
+	trashList.replaceChildren();
+	trashDialog.showModal();
+	await renderTrash();
+});
+$('trash-close').addEventListener('click', () => trashDialog.close());
 
 async function openPost(slug: string, pushHistory = true) {
 	await saveNow();
