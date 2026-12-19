@@ -27,6 +27,9 @@ import { Font } from 'astro:assets';
 				<div id="status-chips" class="chips" role="group" aria-label="Show posts by status"></div>
 			</div>
 			<nav class="lists" id="lists" aria-label="Posts by status"></nav>
+			<div class="sidebar-foot">
+				<button id="trash-open" type="button" class="trash-link" title="Deleted posts, kept for 30 days">Trash <span id="trash-count" class="count"></span></button>
+			</div>
 		</aside>
 		<div class="scrim" id="scrim" hidden></div>
 
@@ -84,6 +87,12 @@ import { Font } from 'astro:assets';
 						<div class="idea-actions">
 							<button id="idea-interview" type="button"><span class="spark" aria-hidden="true">✦</span> Start with an interview</button>
 							<button id="idea-start" type="button" class="primary">Start writing</button>
+						</div>
+					</div>
+					<div id="archived-bar" class="idea-bar" hidden>
+						<p><strong>Archived.</strong> It's set aside: listed only under Archived, and still unpublished.</p>
+						<div class="idea-actions">
+							<button id="archived-restore" type="button" class="primary">Restore</button>
 						</div>
 					</div>
 					<p id="mdx-note" class="mdx-note" hidden>
@@ -227,6 +236,15 @@ import { Font } from 'astro:assets';
 				</div>
 			</div>
 		</section>
+
+		<dialog id="trash-dialog" class="trash-dialog" aria-labelledby="trash-dialog-title">
+			<h2 id="trash-dialog-title">Trash</h2>
+			<p class="dialog-hint">Deleted posts wait here for 30 days with their images, Claude chats, brief and sources, then go for good.</p>
+			<ul id="trash-list" class="trash-list"></ul>
+			<div class="dialog-actions">
+				<button type="button" id="trash-close">Close</button>
+			</div>
+		</dialog>
 
 		<dialog id="idea-dialog" aria-labelledby="idea-dialog-title">
 			<form id="idea-form" method="dialog">
@@ -726,6 +744,18 @@ import { Font } from 'astro:assets';
 			.status-menu button[aria-checked='true']::before {
 				content: '✓ ';
 			}
+			.status-menu hr {
+				border: none;
+				border-top: 1px solid var(--line);
+				margin: 0.3em 0.2em;
+			}
+			.status-menu button.danger-text {
+				color: var(--danger);
+			}
+			.state.archived {
+				background: var(--hover);
+				color: var(--muted);
+			}
 			.status-menu small {
 				display: block;
 				color: var(--muted);
@@ -853,6 +883,70 @@ import { Font } from 'astro:assets';
 				display: flex;
 				flex-wrap: wrap;
 				gap: 0.4em;
+			}
+			.sidebar-foot {
+				margin-top: auto;
+				flex-shrink: 0;
+				padding: 0.4em 0.7em;
+				border-top: 1px solid var(--line);
+			}
+			.trash-link {
+				font: inherit;
+				font-size: 0.85em;
+				padding: 0.3em 0.5em;
+				border: none;
+				border-radius: 6px;
+				background: transparent;
+				color: var(--muted);
+				cursor: pointer;
+			}
+			.trash-link:hover {
+				background: var(--hover);
+				color: var(--text);
+			}
+			.lists details > summary {
+				cursor: pointer;
+				list-style: none;
+			}
+			.lists details > summary::-webkit-details-marker {
+				display: none;
+			}
+			.lists details > summary h3::before {
+				content: '▸ ';
+			}
+			.lists details[open] > summary h3::before {
+				content: '▾ ';
+			}
+			.trash-dialog {
+				width: min(520px, calc(100vw - 2em));
+			}
+			.trash-list {
+				list-style: none;
+				margin: 0.6em 0 1em;
+				padding: 0;
+				max-height: 50vh;
+				overflow-y: auto;
+			}
+			.trash-list li {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 1em;
+				padding: 0.55em 0;
+				border-top: 1px solid var(--line);
+			}
+			.trash-list li.none {
+				color: var(--muted);
+				justify-content: flex-start;
+			}
+			.trash-list .what {
+				min-width: 0;
+				line-height: 1.35;
+			}
+			.trash-list small {
+				display: block;
+				color: var(--muted);
+				font-size: 0.82em;
 			}
 			.head-actions {
 				display: flex;

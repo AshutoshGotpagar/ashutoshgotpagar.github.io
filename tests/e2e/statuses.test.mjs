@@ -107,7 +107,7 @@ try {
 	ok((await badge()).text === 'Draft' && !(await badge()).disabled, 'the badge shows Draft and can be clicked');
 	await js(`document.getElementById('state-badge').click()`);
 	await waitFor(`!document.getElementById('status-menu').hidden`);
-	const items = await js(`[...document.querySelectorAll('#status-menu button')].map(b => [b.dataset.status, b.getAttribute('aria-checked')])`);
+	const items = await js(`[...document.querySelectorAll('#status-menu [data-status]')].map(b => [b.dataset.status, b.getAttribute('aria-checked')])`);
 	ok(JSON.stringify(items) === JSON.stringify([['idea', 'false'], ['draft', 'true'], ['ready', 'false']]), `the menu offers Idea, Draft and Ready, with Draft ticked (${JSON.stringify(items)})`);
 	ok((await js(`document.activeElement?.dataset.status`)) === 'draft', '…and focuses the current status');
 	await shot('status-menu');
