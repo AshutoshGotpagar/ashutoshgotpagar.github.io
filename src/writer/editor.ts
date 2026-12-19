@@ -86,6 +86,9 @@ const openLink = $<HTMLAnchorElement>('open-post');
 const publishBtn = $<HTMLButtonElement>('publish');
 const preview = $<HTMLIFrameElement>('preview');
 const dialog = $<HTMLDialogElement>('new-dialog');
+const ideaDialog = $<HTMLDialogElement>('idea-dialog');
+const ideaForm = $<HTMLFormElement>('idea-form');
+const ideaBar = $('idea-bar');
 const newForm = $<HTMLFormElement>('new-form');
 const toastEl = $('toast');
 
@@ -477,6 +480,7 @@ function showState(p: PostSummary) {
 	stateBadge.className = `state ${live ? 'live' : status}`;
 	stateBadge.dataset.status = status;
 	stateBadge.disabled = live;
+	ideaBar.hidden = status !== 'idea';
 	stateBadge.title = live ? 'Published. Changing a live post\'s status comes with Unpublish.' : 'Change the status';
 	closeStatusMenu();
 	plannedField.hidden = !p.draft;
@@ -790,6 +794,49 @@ newForm.addEventListener('submit', async (e) => {
 	} catch (err) {
 		toast((err as Error).message, true);
 	}
+});
+
+// ---------- ideas (ASH-76) ----------
+// + Idea saves a title and one line as a post with status: idea, without opening it, so an idea
+// takes seconds to note down. Opening an idea shows a bar to start writing it.
+
+$('new-idea').addEventListener('click', () => {
+	ideaForm.reset();
+	ideaDialog.showModal();
+});
+$('idea-cancel').addEventListener('click', () => ideaDialog.close());
+
+ideaForm.addEventListener('submit', async (e) => {
+	e.preventDefault();
+	const form = new FormData(ideaForm);
+	try {
+		await api('/new', {
+			method: 'POST',
+			body: JSON.stringify({ title: form.get('title'), description: form.get('description'), status: 'idea' }),
+		});
+		ideaDialog.close();
+		await loadPosts();
+		toast(`Idea saved under Ideas: “${String(form.get('title')).trim()}”`);
+	} catch (err) {
+		toast((err as Error).message, true);
+	}
+});
+
+/** Turns the open idea into a Draft. Resolves true once it is one. */
+async function startIdea(): Promise<boolean> {
+	await setPostStatus('draft');
+	return current?.status === 'draft';
+}
+
+$('idea-start').addEventListener('click', async () => {
+	if (!(await startIdea())) return;
+	editorRoot.querySelector<HTMLElement>('.ProseMirror')?.focus();
+});
+
+// The Interview tab gets the post with its title and description, so the idea's line is its starting point.
+$('idea-interview').addEventListener('click', async () => {
+	if (!(await startIdea())) return;
+	assistant.start('interview', 'Interview me about this post. It has only just stopped being an idea: start from its title and the line in its description.', 'Interview me about this idea');
 });
 
 // ---------- publish ----------

@@ -17,7 +17,10 @@ import { Font } from 'astro:assets';
 		<aside class="sidebar" id="sidebar" aria-label="Posts">
 			<div class="sidebar-head">
 				<a class="home" href="/" target="_blank" title="Open the site in a new tab">my-site <span aria-hidden="true">↗</span></a>
-				<button id="new-post" class="primary small" title="Start a new draft">New post</button>
+				<div class="head-actions">
+					<button id="new-idea" class="small" title="Note an idea for a post: a title and one line">+ Idea</button>
+					<button id="new-post" class="primary small" title="Start a new draft">New post</button>
+				</div>
 			</div>
 			<div class="list-tools">
 				<input id="post-search" type="search" placeholder="Search posts" aria-label="Search posts by title" autocomplete="off" spellcheck="false" />
@@ -76,6 +79,13 @@ import { Font } from 'astro:assets';
 						placeholder="One-line description, shown in post lists and link previews"
 						autocomplete="off"
 						aria-label="Description"></textarea>
+					<div id="idea-bar" class="idea-bar" hidden>
+						<p><strong>This is an idea.</strong> Start writing when you're ready, or let Claude interview you about it first.</p>
+						<div class="idea-actions">
+							<button id="idea-interview" type="button"><span class="spark" aria-hidden="true">✦</span> Start with an interview</button>
+							<button id="idea-start" type="button" class="primary">Start writing</button>
+						</div>
+					</div>
 					<p id="mdx-note" class="mdx-note" hidden>
 						This is an MDX post with components, so it can't be edited here. Edit the file in your code editor; the
 						preview still works.
@@ -217,6 +227,22 @@ import { Font } from 'astro:assets';
 				</div>
 			</div>
 		</section>
+
+		<dialog id="idea-dialog" aria-labelledby="idea-dialog-title">
+			<form id="idea-form" method="dialog">
+				<h2 id="idea-dialog-title">New idea</h2>
+				<label>Title<input name="title" required autocomplete="off" placeholder="What the post would be about" /></label>
+				<label>
+					One line <span class="optional">(optional)</span>
+					<input name="description" autocomplete="off" placeholder="The angle, or why it's worth writing" />
+				</label>
+				<p class="dialog-hint">Ideas wait in the Ideas list. Open one and press Start writing when you're ready.</p>
+				<div class="dialog-actions">
+					<button type="button" id="idea-cancel">Cancel</button>
+					<button type="submit" class="primary">Save idea</button>
+				</div>
+			</form>
+		</dialog>
 
 		<dialog id="new-dialog" aria-labelledby="new-dialog-title">
 			<form id="new-form" method="dialog">
@@ -804,6 +830,33 @@ import { Font } from 'astro:assets';
 			.doc-head textarea::placeholder {
 				color: var(--muted);
 				opacity: 0.55;
+			}
+			.idea-bar {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 0.6em 1em;
+				margin: 1em 0 0;
+				padding: 0.7em 0.9em;
+				background: var(--hover);
+				color: var(--text);
+				border-radius: 8px;
+				font-size: 0.9em;
+			}
+			.idea-bar p {
+				margin: 0;
+				flex: 1 1 18em;
+				line-height: 1.45;
+			}
+			.idea-actions {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.4em;
+			}
+			.head-actions {
+				display: flex;
+				gap: 0.35em;
 			}
 			.mdx-note {
 				margin: 1em 0 0;

@@ -1925,6 +1925,12 @@ export function createAssistant(host: Host) {
 
 	return {
 		inlineConfig,
+		/** Opens the panel on a tab and sends a message there, as one of its starters would (ASH-76). */
+		start(tab: string, message: string, label?: string): Promise<boolean> {
+			openPanel();
+			switchMode(tab);
+			return send(message, label);
+		},
 		/** Called as he edits the post: re-checks the cards' passages and the quick check. */
 		docChanged() {
 			scheduleMarks();
