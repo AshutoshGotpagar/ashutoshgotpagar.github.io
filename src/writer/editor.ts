@@ -23,6 +23,10 @@ interface PostData {
 	draft: boolean;
 	status: PostStatus;
 	archived: boolean;
+	/** Live but left out of lists, RSS and the sitemap (ASH-79). */
+	unlisted: boolean;
+	/** Taken down: its URL shows a taken-down page until it's published again or deleted. */
+	takenDown: boolean;
 }
 interface PostSummary extends PostData {
 	slug: string;
@@ -93,6 +97,8 @@ const ideaBar = $('idea-bar');
 const archivedBar = $('archived-bar');
 const trashDialog = $<HTMLDialogElement>('trash-dialog');
 const trashList = $<HTMLUListElement>('trash-list');
+const unpublishDialog = $<HTMLDialogElement>('unpublish-dialog');
+const unpublishForm = $<HTMLFormElement>('unpublish-form');
 const newForm = $<HTMLFormElement>('new-form');
 const toastEl = $('toast');
 
@@ -301,8 +307,9 @@ function item(p: PostSummary) {
 			small.textContent = 'No target date';
 		}
 	} else {
-		small.textContent = `Published ${prettyDate(p.pubDate)}`;
+		small.textContent = `Published ${prettyDate(p.pubDate)}${p.unlisted ? ' · Unlisted' : ''}`;
 	}
+	if (p.draft && p.takenDown) small.textContent += ' · Taken down';
 	if (p.ext === '.mdx') small.textContent += ' · MDX';
 	a.append(small);
 
@@ -509,14 +516,20 @@ const STATUS_HINT: Record<ChoosableStatus, string> = {
 function showState(p: PostSummary) {
 	const status = p.status ?? (p.draft ? 'draft' : 'published');
 	const live = status === 'published';
-	stateBadge.textContent = live ? 'Live' : p.archived ? 'Archived' : STATUS_LABEL[status];
-	stateBadge.className = `state ${live ? 'live' : p.archived ? 'archived' : status}`;
+	stateBadge.textContent = live ? (p.unlisted ? 'Unlisted' : 'Live') : p.archived ? 'Archived' : STATUS_LABEL[status];
+	stateBadge.className = `state ${live ? (p.unlisted ? 'unlisted' : 'live') : p.archived ? 'archived' : status}`;
 	stateBadge.dataset.status = status;
 	stateBadge.dataset.archived = String(p.archived);
-	stateBadge.disabled = live;
+	stateBadge.dataset.unlisted = String(!!p.unlisted);
 	ideaBar.hidden = status !== 'idea' || p.archived;
 	archivedBar.hidden = !p.archived;
-	stateBadge.title = live ? 'Published. Changing a live post\'s status comes with Unpublish.' : 'Change the status';
+	stateBadge.title = live
+		? p.unlisted
+			? 'Live at its URL, but not in the lists, RSS or the sitemap. List it again or unpublish it.'
+			: 'Published. Take it down, unlist it or delete it.'
+		: p.takenDown
+			? 'Taken down: its URL shows a taken-down page until you publish it again. Change the status'
+			: 'Change the status';
 	closeStatusMenu();
 	plannedField.hidden = !p.draft;
 	pubField.hidden = p.draft;
@@ -536,7 +549,7 @@ function closeStatusMenu(focusBadge = false) {
 }
 
 function openStatusMenu() {
-	if (!current || !current.draft) return;
+	if (!current) return;
 	const now = current.status;
 	const action = (id: string, label: string, hint: string, run: () => void, danger = false) => {
 		const b = document.createElement('button');
@@ -553,7 +566,21 @@ function openStatusMenu() {
 		});
 		return b;
 	};
-	const del = action('delete', 'Delete…', 'Moves it to Trash for 30 days', () => deletePost(), true);
+	const show = (...items: HTMLElement[]) => {
+		statusMenu.replaceChildren(...items);
+		statusMenu.hidden = false;
+		stateBadge.setAttribute('aria-expanded', 'true');
+		statusMenu.querySelector<HTMLButtonElement>('button')?.focus();
+	};
+	if (!current.draft) {
+		// A live post (ASH-79): list it again if it's unlisted, or unpublish it.
+		show(
+			...(current.unlisted ? [action('relist', 'List again', 'Back in the blog list, RSS and the sitemap', () => relist()), document.createElement('hr')] : []),
+			action('unpublish', 'Unpublish…', current.unlisted ? 'Take it down or delete it' : 'Take it down, unlist it or delete it', () => unpublish(), true),
+		);
+		return;
+	}
+	const del = action('delete', 'Delete…', current.takenDown ? 'Moves it to Trash and removes its taken-down page' : 'Moves it to Trash for 30 days', () => deletePost(), true);
 	if (current.archived) {
 		statusMenu.replaceChildren(action('restore', 'Restore', `Back to ${STATUS_GROUP[now]}`, () => setArchived(false)), document.createElement('hr'), del);
 		statusMenu.hidden = false;
@@ -675,6 +702,7 @@ async function deletePost() {
 		body: [
 			'It moves to Trash with its images, Claude chats, brief and sources.',
 			'You can restore it from Trash, at the bottom of the post list, for 30 days.',
+			...(post.takenDown ? ['Its “taken down” page comes off the site too, so its URL stops working. That commits and pushes to main.'] : []),
 		],
 		confirm: 'Delete',
 		danger: true,
@@ -684,14 +712,121 @@ async function deletePost() {
 	if (reviewTimer !== undefined) saveReview(); // a kept Ctrl+J suggestion goes to the trash with it
 	await pending;
 	try {
-		const item = await api<TrashItem>(`/post?slug=${post.slug}`, { method: 'DELETE' });
+		const item = await api<TrashItem & { log?: string[] }>(`/post?slug=${post.slug}`, { method: 'DELETE' });
 		await closePost();
 		await loadPosts();
 		toast(
 			`Moved “${item.title || item.slug}” to Trash.` +
-				(item.tracked ? ' Its file was in git, so git shows it as deleted until you restore it or commit that.' : ''),
+				(item.tracked ? ' Its file was in git, so git shows it as deleted until you restore it or commit that.' : '') +
+				(item.log ? `\n${item.log.join('\n')}` : ''),
 		);
 	} catch (err) {
+		toast((err as Error).message, true);
+	}
+}
+
+// ---------- unpublish (ASH-79, decision 0022) ----------
+
+const UNPUBLISH_OK = { takedown: 'Take down', unlist: 'Unlist', delete: 'Delete post' } as const;
+type How = keyof typeof UNPUBLISH_OK;
+
+function unpublishChoice(): How {
+	return (new FormData(unpublishForm).get('how') as How) ?? 'takedown';
+}
+
+function showUnpublishChoice() {
+	const how = unpublishChoice();
+	const ok = $<HTMLButtonElement>('unpublish-ok');
+	ok.textContent = UNPUBLISH_OK[how];
+	ok.className = how === 'delete' ? 'danger' : 'primary';
+	$('unpublish-hint').textContent =
+		how === 'delete'
+			? 'This commits and pushes to main. The page is gone in a minute or two; restoring it from Trash brings it back as a draft, not live.'
+			: 'This commits and pushes to main. The site updates in a minute or two.';
+}
+unpublishForm.addEventListener('change', showUnpublishChoice);
+$('unpublish-cancel').addEventListener('click', () => unpublishDialog.close());
+
+/** Asks how to unpublish the open live post: Take down (the default), Unlist or Delete. */
+function askUnpublish(post: PostSummary): Promise<How | null> {
+	$('unpublish-title').textContent = `Unpublish “${titleIn.value || post.slug}”?`;
+	unpublishForm.querySelector<HTMLElement>('[data-how="unlist"]')!.hidden = post.unlisted;
+	unpublishForm.querySelector<HTMLInputElement>('input[value="takedown"]')!.checked = true;
+	showUnpublishChoice();
+	unpublishDialog.returnValue = '';
+	unpublishDialog.showModal();
+	unpublishForm.querySelector<HTMLInputElement>('input[value="takedown"]')!.focus();
+	return new Promise((resolve) => {
+		const done = (e: SubmitEvent) => {
+			e.preventDefault();
+			unpublishDialog.close('ok');
+		};
+		unpublishForm.addEventListener('submit', done, { once: true });
+		unpublishDialog.addEventListener(
+			'close',
+			() => {
+				unpublishForm.removeEventListener('submit', done);
+				resolve(unpublishDialog.returnValue === 'ok' ? unpublishChoice() : null);
+			},
+			{ once: true },
+		);
+	});
+}
+
+/** After a change on the server, shows the open post as it is now. */
+async function refreshOpenPost(slug: string) {
+	await loadPosts();
+	const updated = posts.find((p) => p.slug === slug);
+	if (current?.slug !== slug || !updated) return;
+	Object.assign(current, updated);
+	pubIn.value = updated.pubDate;
+	plannedIn.value = updated.plannedDate;
+	showState(current);
+}
+
+async function unpublish() {
+	const post = current;
+	if (!post || post.draft) return;
+	const how = await askUnpublish(post);
+	if (!how || current !== post) return;
+	await saveNow();
+	await pending;
+	setStatus(how === 'delete' ? 'Deleting…' : how === 'unlist' ? 'Unlisting…' : 'Taking down…');
+	try {
+		const result = await api<{ log: string[] }>(`/unpublish?slug=${post.slug}&how=${how}`, { method: 'POST' });
+		const log = result.log.join('\n');
+		if (how === 'delete') {
+			await closePost();
+			await loadPosts();
+			toast(`Deleted “${post.title || post.slug}” from the site. Your copy is in Trash as a draft for 30 days.\n${log}`);
+			return;
+		}
+		await refreshOpenPost(post.slug);
+		setStatus(how === 'unlist' ? 'Unlisted' : 'Taken down');
+		toast(
+			how === 'unlist'
+				? `Unlisted. It's still at ${LIVE_URL}/blog/${post.slug}/ but out of the lists, RSS and the sitemap.\n${log}`
+				: `Taken down. It's a draft again, only on this laptop, and its URL says it was taken down.\n${log}`,
+		);
+	} catch (err) {
+		setStatus('Not changed', true);
+		toast((err as Error).message, true);
+	}
+}
+
+async function relist() {
+	const post = current;
+	if (!post || !post.unlisted) return;
+	await saveNow();
+	await pending;
+	setStatus('Listing again…');
+	try {
+		const result = await api<{ log: string[] }>(`/relist?slug=${post.slug}`, { method: 'POST' });
+		await refreshOpenPost(post.slug);
+		setStatus('Listed');
+		toast(`Listed again: back in the blog list, RSS and the sitemap.\n${result.log.join('\n')}`);
+	} catch (err) {
+		setStatus('Not changed', true);
 		toast((err as Error).message, true);
 	}
 }
@@ -1048,6 +1183,7 @@ publishBtn.addEventListener('click', async () => {
 					body: [
 						"It's dated today, then only this post and its images are committed and pushed to GitHub.",
 						`It goes live in a minute or two at \`${LIVE_URL}/blog/${post.slug}/\``,
+						...(post.takenDown ? ['It replaces the “taken down” page at that URL.'] : []),
 					],
 					confirm: 'Publish',
 				}

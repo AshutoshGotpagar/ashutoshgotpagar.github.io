@@ -139,7 +139,12 @@ try {
 	// ----- published posts -----
 	await js(`document.querySelector('#lists a[href$="post=e2e-status-live"]').click()`);
 	await waitFor(`document.getElementById('state-badge').dataset.status === 'published'`);
-	ok((await badge()).text === 'Live' && (await badge()).disabled, 'a published post shows Live, and its badge is not a menu');
+	ok((await badge()).text === 'Live', 'a published post shows Live');
+	await js(`document.getElementById('state-badge').click()`);
+	await waitFor(`!document.getElementById('status-menu').hidden`);
+	const liveItems = await js(`[...document.querySelectorAll('#status-menu button')].map(b => b.dataset.action ?? b.dataset.status)`);
+	ok(JSON.stringify(liveItems) === JSON.stringify(['unpublish']), `…and its menu has no statuses, only Unpublish… (ASH-79) (${liveItems})`);
+	await js(`document.getElementById('state-badge').click()`);
 	const res = await fetch(`${BASE}/__writer/post?slug=e2e-status-live`, { method: 'PUT', body: JSON.stringify({ data: { status: 'ready' } }) });
 	ok(res.status === 409 && /^draft: false$/m.test(frontMatter('e2e-status-live')) && !/^status:/m.test(frontMatter('e2e-status-live')), `the server refuses a status change on a published post (${res.status})`);
 

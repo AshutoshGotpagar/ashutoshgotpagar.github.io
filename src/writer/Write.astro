@@ -294,6 +294,32 @@ import { Font } from 'astro:assets';
 			</form>
 		</dialog>
 
+		<dialog id="unpublish-dialog" class="unpublish-dialog" aria-labelledby="unpublish-title">
+			<form id="unpublish-form" method="dialog">
+				<h2 id="unpublish-title">Unpublish</h2>
+				<fieldset class="choices">
+					<legend>What should happen to it?</legend>
+					<label class="choice" data-how="takedown">
+						<input type="radio" name="how" value="takedown" checked />
+						<span><strong>Take down</strong><small>It goes back to Draft, kept only on this laptop. Its URL shows “This post was taken down”.</small></span>
+					</label>
+					<label class="choice" data-how="unlist">
+						<input type="radio" name="how" value="unlist" />
+						<span><strong>Unlist</strong><small>It stays readable at its URL, but leaves the blog list, the home page, RSS and the sitemap.</small></span>
+					</label>
+					<label class="choice" data-how="delete">
+						<input type="radio" name="how" value="delete" />
+						<span><strong>Delete</strong><small>It leaves the site completely, and its URL stops working. Your copy goes to Trash for 30 days, as a draft.</small></span>
+					</label>
+				</fieldset>
+				<p id="unpublish-hint" class="dialog-hint"></p>
+				<div class="dialog-actions">
+					<button type="button" id="unpublish-cancel">Cancel</button>
+					<button type="submit" id="unpublish-ok" class="primary">Take down</button>
+				</div>
+			</form>
+		</dialog>
+
 		<dialog id="confirm-dialog" aria-labelledby="confirm-title">
 			<form method="dialog">
 				<h2 id="confirm-title"></h2>
@@ -706,10 +732,7 @@ import { Font } from 'astro:assets';
 				cursor: pointer;
 				line-height: inherit;
 			}
-			button.state.live {
-				cursor: default;
-			}
-			button.state:not(.live)::after {
+			button.state::after {
 				content: ' ▾';
 				font-weight: 400;
 				opacity: 0.7;
@@ -777,6 +800,11 @@ import { Font } from 'astro:assets';
 			.state.live {
 				background: var(--live-bg);
 				color: var(--live-text);
+			}
+			.state.unlisted {
+				background: var(--hover);
+				color: var(--live-text);
+				box-shadow: inset 0 0 0 1px var(--live-bg);
 			}
 			.date-field {
 				display: flex;
@@ -2495,6 +2523,61 @@ import { Font } from 'astro:assets';
 				justify-content: flex-end;
 				gap: 0.5em;
 				margin-top: 0.4em;
+			}
+			.unpublish-dialog {
+				width: min(500px, calc(100vw - 2em));
+			}
+			.choices {
+				border: none;
+				margin: 0 0 0.6em;
+				padding: 0;
+			}
+			.choices legend {
+				padding: 0;
+				margin-bottom: 0.5em;
+				font-size: 0.9em;
+				color: var(--muted);
+			}
+			dialog label.choice {
+				display: flex;
+				gap: 0.7em;
+				align-items: flex-start;
+				margin: 0 0 0.45em;
+				padding: 0.6em 0.75em;
+				border: 1px solid var(--line);
+				border-radius: 9px;
+				font-size: 1em;
+				color: var(--text);
+				cursor: pointer;
+			}
+			dialog label.choice:has(input:checked) {
+				border-color: var(--accent);
+				background: var(--accent-soft);
+			}
+			dialog label.choice[data-how='delete']:has(input:checked) {
+				border-color: var(--danger);
+				background: transparent;
+			}
+			dialog label.choice[hidden] {
+				display: none;
+			}
+			dialog label.choice input {
+				display: inline-block;
+				flex: none;
+				width: auto;
+				margin: 0.25em 0 0;
+				padding: 0;
+				accent-color: var(--accent);
+			}
+			label.choice strong {
+				color: var(--text-strong);
+			}
+			label.choice small {
+				display: block;
+				margin-top: 0.15em;
+				color: var(--muted);
+				font-size: 0.88em;
+				line-height: 1.4;
 			}
 			button.danger {
 				background: var(--danger);

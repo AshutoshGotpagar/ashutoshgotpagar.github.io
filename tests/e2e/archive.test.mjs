@@ -158,7 +158,9 @@ try {
 	ok(res2.status === 409 && !/archived/.test(readFileSync(liveFile, 'utf8')), `…or archive one (${res2.status})`);
 	await js(`document.querySelector('#lists a[href$="post=${LIVE}"]').click()`);
 	await waitFor(`document.getElementById('state-badge').dataset.status === 'published'`);
-	ok((await js(`document.getElementById('state-badge').disabled`)) === true, 'a published post has no menu to delete it from');
+	const liveMenu = await menu();
+	ok(JSON.stringify(liveMenu) === JSON.stringify(['unpublish']), `a published post's menu offers only Unpublish…, not Delete (${liveMenu})`);
+	await js(`document.getElementById('state-badge').click()`);
 
 	// ----- dark -----
 	await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
