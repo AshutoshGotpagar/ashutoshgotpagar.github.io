@@ -19,12 +19,11 @@ import { Font } from 'astro:assets';
 				<a class="home" href="/" target="_blank" title="Open the site in a new tab">my-site <span aria-hidden="true">↗</span></a>
 				<button id="new-post" class="primary small" title="Start a new draft">New post</button>
 			</div>
-			<nav class="lists">
-				<h3>Pending <span id="pending-count" class="count"></span></h3>
-				<ul id="pending-list"></ul>
-				<h3>Published <span id="published-count" class="count"></span></h3>
-				<ul id="published-list"></ul>
-			</nav>
+			<div class="list-tools">
+				<input id="post-search" type="search" placeholder="Search posts" aria-label="Search posts by title" autocomplete="off" spellcheck="false" />
+				<div id="status-chips" class="chips" role="group" aria-label="Show posts by status"></div>
+			</div>
+			<nav class="lists" id="lists" aria-label="Posts by status"></nav>
 		</aside>
 		<div class="scrim" id="scrim" hidden></div>
 
@@ -33,7 +32,10 @@ import { Font } from 'astro:assets';
 				<button id="list-toggle" class="icon" title="Show or hide the post list" aria-controls="sidebar" aria-expanded="true">
 					<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
 				</button>
-				<span id="state-badge" class="state post-only"></span>
+				<div class="status-wrap post-only">
+					<button id="state-badge" class="state" aria-haspopup="menu" aria-expanded="false" aria-controls="status-menu"></button>
+					<div id="status-menu" class="status-menu" role="menu" aria-label="Post status" hidden></div>
+				</div>
 				<label id="planned-field" class="date-field post-only"><span class="label">Target</span><input id="plannedDate" type="date" title="Target publish date" /></label>
 				<label id="pub-field" class="date-field post-only"><span class="label">Published</span><input id="pubDate" type="date" /></label>
 				<span id="status" class="status post-only" aria-live="polite"></span>
@@ -543,6 +545,53 @@ import { Font } from 'astro:assets';
 			small.soon {
 				color: var(--warn) !important;
 			}
+			.list-tools {
+				display: flex;
+				flex-direction: column;
+				gap: 0.5em;
+				padding: 0.7em 0.7em 0.2em;
+				flex-shrink: 0;
+			}
+			.list-tools input[type='search'] {
+				font: inherit;
+				font-size: 0.9em;
+				width: 100%;
+				box-sizing: border-box;
+				padding: 0.4em 0.65em;
+				border: 1px solid var(--line);
+				border-radius: 7px;
+				background: var(--surface);
+				color: var(--text);
+			}
+			.list-tools input[type='search']:focus-visible {
+				outline: 2px solid var(--accent);
+				outline-offset: -1px;
+			}
+			.chips {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.3em;
+			}
+			.chips button {
+				font: inherit;
+				font-size: 0.78em;
+				padding: 0.15em 0.6em;
+				border: 1px solid var(--line);
+				border-radius: 999px;
+				background: transparent;
+				color: var(--muted);
+				cursor: pointer;
+			}
+			.chips button:hover {
+				background: var(--hover);
+				color: var(--text);
+			}
+			.chips button[aria-pressed='true'] {
+				background: var(--accent-soft);
+				border-color: transparent;
+				color: var(--text-strong);
+				font-weight: 700;
+			}
 			.lists .none {
 				padding: 0.3em 0.6em;
 				color: var(--muted);
@@ -581,9 +630,81 @@ import { Font } from 'astro:assets';
 				border-radius: 999px;
 				letter-spacing: 0.02em;
 			}
-			.state.draft {
+			.state.draft,
+			.state.idea,
+			.state.ready {
 				background: var(--draft-bg);
 				color: var(--draft-text);
+			}
+			.state.idea {
+				background: var(--hover);
+				color: var(--text);
+			}
+			.state.ready {
+				background: var(--accent-soft);
+				color: var(--text-strong);
+			}
+			button.state {
+				font-family: inherit;
+				border: none;
+				cursor: pointer;
+				line-height: inherit;
+			}
+			button.state.live {
+				cursor: default;
+			}
+			button.state:not(.live)::after {
+				content: ' ▾';
+				font-weight: 400;
+				opacity: 0.7;
+			}
+			.status-wrap {
+				position: relative;
+				display: flex;
+				align-items: center;
+			}
+			.status-menu {
+				position: absolute;
+				top: calc(100% + 6px);
+				left: 0;
+				z-index: 30;
+				min-width: 15em;
+				padding: 0.3em;
+				border: 1px solid var(--line);
+				border-radius: 9px;
+				background: var(--surface);
+				box-shadow: var(--shadow);
+			}
+			.status-menu button {
+				display: block;
+				width: 100%;
+				text-align: left;
+				font: inherit;
+				font-size: 0.95em;
+				padding: 0.45em 0.6em;
+				border: none;
+				border-radius: 6px;
+				background: transparent;
+				color: var(--text);
+				cursor: pointer;
+			}
+			.status-menu button:hover,
+			.status-menu button:focus-visible {
+				background: var(--hover);
+				outline: none;
+			}
+			.status-menu button[aria-checked='true'] {
+				font-weight: 700;
+				color: var(--text-strong);
+			}
+			.status-menu button[aria-checked='true']::before {
+				content: '✓ ';
+			}
+			.status-menu small {
+				display: block;
+				color: var(--muted);
+				font-size: 0.82em;
+				font-weight: 400;
 			}
 			.state.live {
 				background: var(--live-bg);

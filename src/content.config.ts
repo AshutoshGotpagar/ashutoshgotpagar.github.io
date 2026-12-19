@@ -1,6 +1,7 @@
 import { defineCollection } from 'astro:content';
 import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
+import { STORED } from './lib/status';
 
 const blog = defineCollection({
 	// Load Markdown and MDX files in the `src/content/blog/` directory.
@@ -18,6 +19,9 @@ const blog = defineCollection({
 			draft: z.boolean().default(false),
 			// Estimated publish date for a draft. Used by the /write page; removed on publish.
 			plannedDate: z.coerce.date().optional(),
+			// Where an unpublished post is: an idea, or ready to publish. No key means a draft being
+			// written. Both keep `draft: true` (decision 0018, src/lib/status.ts).
+			status: z.enum(STORED).optional(),
 		}),
 });
 

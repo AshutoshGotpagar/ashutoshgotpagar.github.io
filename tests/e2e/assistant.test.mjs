@@ -226,8 +226,8 @@ const say = (t) => js(`(() => { const i = document.getElementById('claude-input'
 const lastSent = () => readFileSync(FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.body?.tools).at(-1).body.messages;
 const textOf = (m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join(''));
 const replyDone = (marker) => waitFor(`[...document.querySelectorAll('#claude-log .msg.assistant')].some(e => e.textContent.includes(${JSON.stringify(marker)}))`, `reply with ${marker}`, 20000);
-const openOther = () => js(`[...document.querySelectorAll('#pending-list a')].find(a => !a.href.includes('ai-test-post')).click()`);
-const openTest = () => js(`[...document.querySelectorAll('#pending-list a, #published-list a')].find(a => a.href.includes('ai-test-post')).click()`);
+const openOther = () => js(`[...document.querySelectorAll('#lists a')].find(a => !a.href.includes('ai-test-post')).click()`);
+const openTest = () => js(`[...document.querySelectorAll('#lists a')].find(a => a.href.includes('ai-test-post')).click()`);
 const notes = () => js(`[...document.querySelectorAll('#claude-log .msg.note')].map(n => n.textContent)`);
 
 // 12. Leaving the post mid-reply doesn't stop it; coming back shows it still answering, then finished

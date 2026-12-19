@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseDocument } from 'yaml';
+import { type PostStatus, STATUS_LABEL, isChoosable, postStatus } from '../lib/status';
 
 export const BLOG_DIR = 'src/content/blog';
 export const ASSETS_DIR = 'src/assets/blog';
@@ -19,6 +20,8 @@ export interface PostData {
 	/** Estimated publish date for drafts (YYYY-MM-DD), or '' when not set. */
 	plannedDate: string;
 	draft: boolean;
+	/** Idea, Draft, Ready or Published, from `draft` and `status` (decision 0018). */
+	status: PostStatus;
 }
 
 export interface PostSummary extends PostData {
@@ -116,6 +119,7 @@ export class Posts {
 				pubDate: dateString(fm.pubDate, today()),
 				plannedDate: dateString(fm.plannedDate),
 				draft: fm.draft === true,
+				status: postStatus(fm),
 			},
 			body,
 			ext: path.extname(file),
@@ -124,13 +128,21 @@ export class Posts {
 
 	/**
 	 * Updates frontmatter fields (keeping other keys and comments) and optionally the body.
-	 * An empty plannedDate removes the key.
+	 * An empty plannedDate removes the key. `status` moves an unpublished post between Idea, Draft
+	 * and Ready; a published post changes status only through Publish. Publishing (`draft: false`)
+	 * drops `status`.
 	 */
 	async write(slug: string, data: Partial<PostData>, body?: string): Promise<void> {
 		const file = this.file(slug);
 		if (!file) throw new HttpError(404, `No post named ${slug}`);
 		const current = split(await fs.readFile(file, 'utf8'));
 		const doc = parseDocument(current.yaml);
+		if (data.status !== undefined) {
+			if (!isChoosable(data.status)) throw new HttpError(400, `A post can't be set to "${data.status}" here.`);
+			if (doc.get('draft') !== true) throw new HttpError(409, `"${slug}" is published, so it can't become ${STATUS_LABEL[data.status]}.`);
+			if (data.status === 'draft') doc.delete('status');
+			else doc.set('status', data.status);
+		}
 		if (data.title !== undefined) doc.set('title', String(data.title));
 		if (data.description !== undefined) doc.set('description', String(data.description));
 		if (data.pubDate !== undefined && isDate(data.pubDate)) doc.set('pubDate', data.pubDate);
@@ -138,7 +150,10 @@ export class Posts {
 			if (isDate(data.plannedDate)) doc.set('plannedDate', data.plannedDate);
 			else doc.delete('plannedDate');
 		}
-		if (data.draft !== undefined) doc.set('draft', Boolean(data.draft));
+		if (data.draft !== undefined) {
+			doc.set('draft', Boolean(data.draft));
+			if (!data.draft) doc.delete('status');
+		}
 		const text = `---\n${doc.toString()}---\n\n${(body ?? current.body).replace(/^\s+/, '')}`;
 		await fs.writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
 	}
