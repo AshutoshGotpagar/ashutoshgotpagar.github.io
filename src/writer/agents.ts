@@ -2,7 +2,8 @@
 // tools, context, model and effort (decision 0013). They share the post's brief, so none of
 // them needs another's conversation.
 //
-// Defaults are starting points chosen per job; override any of them in .env, for example
+// Defaults were chosen per job (decision 0013); the Opus tabs were checked against Sonnet on a
+// real draft (ASH-55, decision 0026). Override any of them in .env, for example
 // WRITER_MODEL_REVIEW=sonnet or WRITER_EFFORT_INTERVIEW=medium.
 
 export type Mode = 'chat' | 'interview' | 'outline' | 'draft' | 'review' | 'publish';
